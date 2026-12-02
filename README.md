@@ -1,0 +1,43 @@
+# 歌切制作台（Rust 版）
+
+[songcut-stream-clip](https://github.com/syc-123/songcut-stream-clip) 的 Rust 重写版：本地制作歌词视频和视频封面的工具。网页界面不变，后台和渲染改用 Rust，最终目标是：
+
+- **一个 `songcut.exe` 就能运行**，不需要安装 Python；
+- **导出更快**：每一帧由 Rust 在多个核心上并行渲染，FFmpeg 只负责解码和编码；
+- **预览和导出出自同一份渲染代码**（编译成 WebAssembly 给网页预览用），效果天然一致。
+
+> 当前进度：**阶段 0（框架）已完成**——`songcut.exe` 能打开网页、检测和接管旧版制作台、转换 GIF 背景；**视频导出还在移植中**（阶段 1），这期间请继续用 Python 版的 `存档1` 导出。详见 [docs/MIGRATION.md](docs/MIGRATION.md)。
+
+## 使用（Windows）
+
+1. 在 GitHub 仓库的 **Actions** 页面打开最新一次成功的 “CI” 运行，下载 `songcut-windows`（压缩包），解压到任意文件夹。
+2. 双击 `songcut.exe`。浏览器会自动打开制作台页面；使用期间请保持那个黑色窗口打开，关闭它或在页面上点“关闭制作台”即可停止。
+3. 导出视频需要 FFmpeg（带 libass）：已经装在系统里（命令行能运行 `ffmpeg`）即可；也可以把 FFmpeg 放在 `songcut.exe` 旁边的 `ffmpeg\bin\` 里，或设置环境变量 `SONGCUT_FFMPEG`。
+
+如果 Python 版制作台正在运行，`songcut.exe` 会询问是否关闭它再启动；两个版本不能同时占用 8765 端口。
+
+命令行参数：`songcut --port 8765 --no-browser`。
+
+## 开发
+
+需要 Rust（stable）。
+
+```
+cargo run --bin songcut          # 启动制作台（开发时直接使用仓库里的 web/）
+cargo test --all                 # 单元测试
+cargo fmt --all && cargo clippy --all-targets -- -D warnings
+```
+
+| 目录 | 作用 |
+|---|---|
+| `crates/core` | 项目数据、排版规则（`web/layout-schema.json`）、主题几何、歌词时间 |
+| `crates/render` | Rust 渲染器 |
+| `crates/studio` | `songcut.exe`：本地网页服务和启动器，接口与 Python 版完全相同 |
+| `web/` | 网页界面（来自 Python 版 `存档1`，内容不变） |
+| `docs/MIGRATION.md` | 分阶段迁移计划和对照表 |
+
+每次推送到 GitHub，CI 都会在 Linux 上检查格式、运行 clippy 和测试，在 Windows 上构建 `songcut.exe`、做启动冒烟测试，并打包成可下载的 `songcut-windows.zip`。推送 `v*` 标签时会自动发布 Release。
+
+## 字体
+
+`web/fonts` 里的 26 款字体均为 SIL Open Font License 1.1 开源字体，许可证在 `web/fonts/licenses`。

@@ -1,0 +1,9 @@
+[package]
+name = "songcut-render"
+description = "The Rust renderer: still layers now, every frame of the export later"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+songcut-core = { path = "../core" }

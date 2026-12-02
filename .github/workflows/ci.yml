@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check and test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --all
+
+  windows:
+    name: Build songcut.exe (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --all
+      - name: Build
+        run: cargo build --release --bin songcut
+      - name: Package
+        shell: pwsh
+        run: |
+          $dir = "songcut-windows"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/songcut.exe $dir/
+          Copy-Item -Recurse web $dir/web
+          Copy-Item README.md $dir/
+          Compress-Archive -Path "$dir/*" -DestinationPath songcut-windows.zip -Force
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath songcut-windows/songcut.exe -ArgumentList "--no-browser","--port","18765" -PassThru
+          Start-Sleep -Seconds 3
+          $status = Invoke-RestMethod http://127.0.0.1:18765/api/status
+          if ($status.app -ne "songcut-stream-clip") { throw "unexpected status" }
+          $page = Invoke-WebRequest http://127.0.0.1:18765/ -UseBasicParsing
+          if ($page.StatusCode -ne 200) { throw "page not served" }
+          Invoke-RestMethod -Method Post http://127.0.0.1:18765/api/shutdown | Out-Null
+          Start-Sleep -Seconds 1
+          if (-not $process.HasExited) { Stop-Process $process; throw "did not stop on /api/shutdown" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: songcut-windows
+          path: songcut-windows.zip
+          retention-days: 30
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: songcut-windows.zip

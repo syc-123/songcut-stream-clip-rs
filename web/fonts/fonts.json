@@ -1,0 +1,184 @@
+[
+ {
+  "family": "Noto Sans SC",
+  "label": "思源黑体（可调粗细）",
+  "file": "NotoSansSC-VF.ttf",
+  "weight": "100 900",
+  "category": "中日通用"
+ },
+ {
+  "family": "Noto Serif SC",
+  "label": "思源宋体（可调粗细）",
+  "file": "NotoSerifSC-VF.ttf",
+  "weight": "200 900",
+  "category": "中日通用"
+ },
+ {
+  "family": "LXGW WenKai TC",
+  "label": "霞鹜文楷 TC",
+  "file": "LXGWWenKaiTC-Regular.ttf",
+  "weight": "400",
+  "category": "中日通用"
+ },
+ {
+  "family": "ZCOOL KuaiLe",
+  "label": "站酷快乐体",
+  "file": "ZCOOLKuaiLe-Regular.ttf",
+  "weight": "400",
+  "category": "中文"
+ },
+ {
+  "family": "ZCOOL QingKe HuangYou",
+  "label": "站酷庆科黄油体",
+  "file": "ZCOOLQingKeHuangYou-Regular.ttf",
+  "weight": "400",
+  "category": "中文"
+ },
+ {
+  "family": "ZCOOL XiaoWei",
+  "label": "站酷小薇体",
+  "file": "ZCOOLXiaoWei-Regular.ttf",
+  "weight": "400",
+  "category": "中文"
+ },
+ {
+  "family": "Ma Shan Zheng",
+  "label": "马善政毛笔楷书",
+  "file": "MaShanZheng-Regular.ttf",
+  "weight": "400",
+  "category": "中文"
+ },
+ {
+  "family": "Zhi Mang Xing",
+  "label": "钟齐志莽行书",
+  "file": "ZhiMangXing-Regular.ttf",
+  "weight": "400",
+  "category": "中文"
+ },
+ {
+  "family": "Long Cang",
+  "label": "龙藏体",
+  "file": "LongCang-Regular.ttf",
+  "weight": "400",
+  "category": "中文"
+ },
+ {
+  "family": "Liu Jian Mao Cao",
+  "label": "刘建毛草",
+  "file": "LiuJianMaoCao-Regular.ttf",
+  "weight": "400",
+  "category": "中文"
+ },
+ {
+  "family": "Mochiy Pop One",
+  "label": "Mochiy Pop 圆粗体",
+  "file": "MochiyPopOne-Regular.ttf",
+  "weight": "400",
+  "category": "日文 / 繁体"
+ },
+ {
+  "family": "Dela Gothic One",
+  "label": "Dela Gothic 超粗黑",
+  "file": "DelaGothicOne-Regular.ttf",
+  "weight": "400",
+  "category": "日文 / 繁体"
+ },
+ {
+  "family": "Rampart One",
+  "label": "Rampart 立体描边体",
+  "file": "RampartOne-Regular.ttf",
+  "weight": "400",
+  "category": "日文 / 繁体"
+ },
+ {
+  "family": "Hachi Maru Pop",
+  "label": "Hachi Maru Pop 手写圆体",
+  "file": "HachiMaruPop-Regular.ttf",
+  "weight": "400",
+  "category": "日文 / 繁体"
+ },
+ {
+  "family": "Zen Maru Gothic",
+  "label": "Zen Maru Gothic 圆体",
+  "file": "ZenMaruGothic-Bold.ttf",
+  "weight": "700",
+  "category": "日文 / 繁体"
+ },
+ {
+  "family": "Yuji Syuku",
+  "label": "Yuji Syuku 毛笔体",
+  "file": "YujiSyuku-Regular.ttf",
+  "weight": "400",
+  "category": "日文 / 繁体"
+ },
+ {
+  "family": "Kaisei Decol",
+  "label": "Kaisei Decol 装饰明朝",
+  "file": "KaiseiDecol-Bold.ttf",
+  "weight": "700",
+  "category": "日文 / 繁体"
+ },
+ {
+  "family": "Reggae One",
+  "label": "Reggae One 粗犷体",
+  "file": "ReggaeOne-Regular.ttf",
+  "weight": "400",
+  "category": "日文 / 繁体"
+ },
+ {
+  "family": "Monoton",
+  "label": "Monoton 霓虹多线",
+  "file": "Monoton-Regular.ttf",
+  "weight": "400",
+  "category": "英文"
+ },
+ {
+  "family": "Poiret One",
+  "label": "Poiret One 细线装饰",
+  "file": "PoiretOne-Regular.ttf",
+  "weight": "400",
+  "category": "英文"
+ },
+ {
+  "family": "Tilt Neon",
+  "label": "Tilt Neon 霓虹灯管",
+  "file": "TiltNeon-VF.ttf",
+  "weight": "400",
+  "category": "英文"
+ },
+ {
+  "family": "Great Vibes",
+  "label": "Great Vibes 花体",
+  "file": "GreatVibes-Regular.ttf",
+  "weight": "400",
+  "category": "英文"
+ },
+ {
+  "family": "Pacifico",
+  "label": "Pacifico 手写",
+  "file": "Pacifico-Regular.ttf",
+  "weight": "400",
+  "category": "英文"
+ },
+ {
+  "family": "Dancing Script",
+  "label": "Dancing Script 手写（可调粗细）",
+  "file": "DancingScript-VF.ttf",
+  "weight": "400 700",
+  "category": "英文"
+ },
+ {
+  "family": "Bebas Neue",
+  "label": "Bebas Neue 窄粗体",
+  "file": "BebasNeue-Regular.ttf",
+  "weight": "400",
+  "category": "英文"
+ },
+ {
+  "family": "Righteous",
+  "label": "Righteous 复古圆体",
+  "file": "Righteous-Regular.ttf",
+  "weight": "400",
+  "category": "英文"
+ }
+]
