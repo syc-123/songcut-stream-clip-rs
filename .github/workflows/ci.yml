@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: "3.12"
       # The Pillow the reference results were made with (Pillow 13 changed resampling).
-      - run: pip install pillow==12.3.0
+      - run: pip install pillow==12.3.0 playwright
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Project rules and layout
@@ -81,6 +81,11 @@ jobs:
           python tests/parity/export_compare.py --keep export-diff
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - name: Python UI and preview/export tests against songcut
+        run: python tests/e2e/run_python_tests.py
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
+          SONGCUT_E2E_REQUIRED: "1"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -130,3 +135,40 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: songcut-windows.zip
+
+  windows-e2e:
+    name: Exports and UI tests on Windows (vs 存档1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: syc-123/songcut-stream-clip
+          ref: 存档1
+          path: python-studio
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pillow==12.3.0 playwright
+      - name: FFmpeg (with libass)
+        run: choco install ffmpeg -y --no-progress
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p songcut-studio
+      - name: Whole exports through the HTTP API (MP4s must be identical)
+        run: python tests/parity/export_compare.py --keep export-diff
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
+          PYTHONUTF8: "1"
+      - name: Python UI and preview/export tests against songcut
+        run: python tests/e2e/run_python_tests.py
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
+          SONGCUT_E2E_REQUIRED: "1"
+          PYTHONUTF8: "1"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: export-diff-windows
+          path: export-diff
+          if-no-files-found: ignore
