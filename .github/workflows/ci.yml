@@ -56,6 +56,8 @@ jobs:
         run: python tests/parity/themes_probe.py 600
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - name: Drawing (ImageDraw shapes)
+        run: python tests/parity/draw_probe.py 800
       - name: Images (decode, crop, resize, composite, cover)
         run: python tests/parity/image_probe.py 80
         env:

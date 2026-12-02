@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use songcut_render::draw::{Canvas, Draw};
 use songcut_render::fonts::{self, FaceRef};
-use songcut_render::image::{data_uri_bytes, Filter, Image};
+use songcut_render::image::{data_uri_bytes, Filter, Gray, Image};
 use songcut_render::{cover_image, decode_image, fit_text, wrap_text, Font};
 
 /// [width, height, sha256 of the RGBA bytes] (what the Python side computes from tobytes()).
@@ -19,6 +20,80 @@ fn digest(image: Option<Image>) -> Value {
             Sha256::digest(&image.data).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
         ]),
         None => json!(null),
+    }
+}
+
+fn ink4(value: &Value) -> Option<[u8; 4]> {
+    let items = value.as_array()?;
+    let channel = |index: usize| items.get(index).and_then(Value::as_u64).unwrap_or(255) as u8;
+    Some([channel(0), channel(1), channel(2), channel(3)])
+}
+
+fn points(value: &Value) -> Vec<(f64, f64)> {
+    value.as_array().map_or_else(Vec::new, |items| {
+        items.iter().map(|point| (point[0].as_f64().unwrap_or(0.0), point[1].as_f64().unwrap_or(0.0))).collect()
+    })
+}
+
+fn quad(value: &Value) -> [f64; 4] {
+    let n = |index: usize| value[index].as_f64().unwrap_or(0.0);
+    [n(0), n(1), n(2), n(3)]
+}
+
+/// Apply the drawing operations of tests/parity/draw_probe.py.
+fn run_ops<C: Canvas>(canvas: &mut C, ops: &[Value], ink: impl Fn(&Value) -> Option<C::Ink>) {
+    let mut draw = Draw::new(canvas);
+    for op in ops {
+        let width = op["width"].as_i64().unwrap_or(1) as i32;
+        match op["op"].as_str().unwrap_or("") {
+            "rectangle" => draw.rectangle(quad(&op["xy"]), ink(&op["fill"]), ink(&op["outline"]), width),
+            "ellipse" => draw.ellipse(quad(&op["xy"]), ink(&op["fill"]), ink(&op["outline"]), width),
+            "rounded_rectangle" => draw.rounded_rectangle(
+                quad(&op["xy"]),
+                op["radius"].as_f64().unwrap_or(0.0),
+                ink(&op["fill"]),
+                ink(&op["outline"]),
+                width,
+            ),
+            "pieslice" => {
+                if let Some(fill) = ink(&op["fill"]) {
+                    draw.pieslice(
+                        quad(&op["xy"]),
+                        op["start"].as_f64().unwrap_or(0.0),
+                        op["end"].as_f64().unwrap_or(0.0),
+                        fill,
+                    )
+                }
+            }
+            "arc" => {
+                if let Some(fill) = ink(&op["fill"]) {
+                    draw.arc(
+                        quad(&op["xy"]),
+                        op["start"].as_f64().unwrap_or(0.0),
+                        op["end"].as_f64().unwrap_or(0.0),
+                        fill,
+                        width,
+                    )
+                }
+            }
+            "polygon" => {
+                if let Some(fill) = ink(&op["fill"]) {
+                    draw.polygon(&points(&op["xy"]), fill)
+                }
+            }
+            "line" => {
+                if let Some(fill) = ink(&op["fill"]) {
+                    draw.line(&points(&op["xy"]), fill, width, op["joint"].as_str() == Some("curve"))
+                }
+            }
+            "point" => {
+                if let Some(fill) = ink(&op["fill"]) {
+                    let xy = quad(&op["xy"]);
+                    draw.point(xy[0], xy[1], fill)
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -101,6 +176,25 @@ fn main() {
                     cropped.alpha_composite(&top, arg["x"].as_i64().unwrap_or(0), arg["y"].as_i64().unwrap_or(0));
                     cropped
                 }))
+            }
+            "draw" => {
+                let (width, height) =
+                    (arg["width"].as_u64().unwrap_or(1) as u32, arg["height"].as_u64().unwrap_or(1) as u32);
+                let ops = arg["ops"].as_array().cloned().unwrap_or_default();
+                if arg["mode"] == "L" {
+                    let mut gray = Gray::new(width, height);
+                    run_ops(&mut gray, &ops, |value| value.as_u64().map(|v| v as u8));
+                    let data = gray.data;
+                    json!([
+                        width,
+                        height,
+                        Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+                    ])
+                } else {
+                    let mut image = Image::new(width, height);
+                    run_ops(&mut image, &ops, ink4);
+                    digest(Some(image))
+                }
             }
             "system_fonts" => {
                 let bundled = Path::new(arg["bundled"].as_str().unwrap_or(""));

@@ -38,9 +38,10 @@ SONGCUT_PY=../songcut-stream-clip python3 tests/parity/core_probe.py 3000    # �
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/themes_probe.py 600  # 氢播放器、中心唱片、竖屏主题、背景对比度的规则
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/render_probe.py 6     # 字体名、字体列表、文字宽度、行高、省略号截断、换行
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/image_probe.py 80     # 图片解码、裁切、缩放、叠加、封面裁切（逐字节一致）
+python3 tests/parity/draw_probe.py 800                                       # ImageDraw：矩形、圆角矩形、椭圆、扇形、弧、多边形、线（逐字节一致）
 ```
 
-图片处理逐字节一致：缩放照搬 Pillow 的 Resample.c（定点系数、RGBA 先预乘再缩放），叠加照搬 AlphaComposite.c；JPEG 用 libjpeg-turbo 系的解码器（mozjpeg，与 Pillow 相同的 IDCT 和色度上采样），PNG 等格式用 `image` crate。
+图片处理逐字节一致：缩放照搬 Pillow 的 Resample.c（定点系数、RGBA 先预乘再缩放），叠加照搬 AlphaComposite.c；画图照搬 Draw.c 和 ImageDraw.py（不抗锯齿，直接替换像素，与 Pillow 在 RGBA 图上的行为一致）；JPEG 用 libjpeg-turbo 系的解码器（mozjpeg，与 Pillow 相同的 IDCT 和色度上采样），PNG 等格式用 `image` crate。
 
 文字测量与 Pillow（FreeType + Raqm/HarfBuzz）逐 1/64 像素一致，做法记在 `crates/render/src/text.rs`：
 

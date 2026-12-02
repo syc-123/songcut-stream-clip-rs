@@ -18,6 +18,30 @@ impl std::fmt::Debug for Image {
     }
 }
 
+/// An 8-bit greyscale image (Pillow mode "L"), used for masks.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Gray {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for Gray {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Gray({}x{})", self.width, self.height)
+    }
+}
+
+impl Gray {
+    pub fn new(width: u32, height: u32) -> Gray {
+        Gray { width, height, data: vec![0; width as usize * height as usize] }
+    }
+
+    pub fn pixel(&self, x: u32, y: u32) -> u8 {
+        self.data[y as usize * self.width as usize + x as usize]
+    }
+}
+
 /// Resampling filters (Pillow `Image.Resampling`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {

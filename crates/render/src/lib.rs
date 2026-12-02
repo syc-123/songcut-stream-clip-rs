@@ -5,11 +5,12 @@
 //! page's preview, so the preview and the export come from the same code.
 
 pub mod artwork;
+pub mod draw;
 pub mod fonts;
 mod ft;
 pub mod image;
 pub mod text;
 
 pub use artwork::cover_image;
-pub use image::{decode_image, Filter, Image};
+pub use image::{decode_image, Filter, Gray, Image};
 pub use text::{fit_text, wrap_text, Font};
