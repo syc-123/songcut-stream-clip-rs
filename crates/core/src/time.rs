@@ -17,7 +17,7 @@ pub fn parse_time(value: &Value) -> f64 {
 /// Seconds from a text timestamp: "75", "1:15.5", "1:01:15".
 pub fn parse_text(text: &str) -> f64 {
     let text = if text.is_empty() { "0" } else { text };
-    let parts: Option<Vec<f64>> = text.split(':').map(|part| part.trim().parse::<f64>().ok()).collect();
+    let parts: Option<Vec<f64>> = text.split(':').map(crate::py::float_str).collect();
     let Some(parts) = parts else { return 0.0 };
     let seconds = match parts.as_slice() {
         [hours, minutes, seconds] => hours * 3600.0 + minutes * 60.0 + seconds,

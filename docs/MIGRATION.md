@@ -17,9 +17,9 @@
 |---|---|---|
 | `server.py` | 507 | `crates/studio/src/server.rs`（接口已就位，导出任务待移植） |
 | `launch.py`、`close.py` | 167 | `crates/studio/src/launch.rs`、`main.rs` ✅ |
-| `common.py` | 322 | `crates/core`（时间 ✅、字体、调色板、封面裁切） |
+| `common.py` | 322 | `crates/core`：主题、画布尺寸、唱片转速、歌词滚动、调色板 ✅；`crates/render`：字体扫描、文字测量、`fit_text` ✅，图片解码、封面裁切待做 |
 | `hydrogen.py`、`center_record.py`、`portrait.py` | 690 | `crates/core`（主题几何、取色） + `crates/render` |
-| `layers.py`、`contrast.py` | 598 | `crates/render`（静态图层） |
+| `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版的校验与默认值 ✅；`crates/render`（静态图层）待做 |
 | `ass.py` | 605 | `crates/studio`（阶段 2 由渲染器取代） |
 | `export.py` | 520 | `crates/studio`（FFmpeg 命令与任务） |
 
@@ -28,3 +28,22 @@
 - Rust 单元测试覆盖每个移植的函数，测试用例照搬 Python 版的单元测试。
 - 端到端：把 Python 版的 Playwright 界面测试和预览/导出对比测试改成启动 `songcut` 再运行（测试工具仍用 Python，只在开发时需要）。
 - 黄金对照：同一批项目分别用 `存档1` 和 Rust 版导出，逐帧比较。阶段 1 的目标是绝大部分逐帧一致；文字栅格化不同的地方必须在对比测试的容差之内。
+
+## 自动对照（随机输入，与 `存档1` 的 Python 函数比较）
+
+`tests/parity/` 里的脚本生成大量随机输入，同时交给 Python 版函数和 Rust 版（`examples/probe.rs`），要求结果完全相同。CI 的 parity 任务会检出 `存档1` 自动运行。
+
+```bash
+SONGCUT_PY=../songcut-stream-clip python3 tests/parity/core_probe.py 3000    # 项目数据、自由排版、时间、唱片转速、歌词滚动
+SONGCUT_PY=../songcut-stream-clip python3 tests/parity/render_probe.py 6     # 字体名、字体列表、文字宽度、行高、省略号截断、换行
+```
+
+文字测量与 Pillow（FreeType + Raqm/HarfBuzz）逐 1/64 像素一致，做法记在 `crates/render/src/text.rs`：
+
+- 每个字形的宽度按 FreeType 不做 hinting 的算法换算，再由 HarfBuzz（hb_ft）取整到 1/64 像素；字距调整按 HarfBuzz 的定点缩放。
+- 只有旧式 `kern` 表的字体：HarfBuzz 先缩放再把字距拆给前后两个字，所以这里直接按表逐对计算。
+- 文字按 Raqm 的规则切成同一文字系统（拉丁、汉字……）的片段分别排版，成对的括号跟随开括号所在的片段。
+- 行高（`getmetrics`）按 FreeType：字体设了 USE_TYPO_METRICS 时用 OS/2 typo 值，向上 / 向下取整到整像素。
+- 字体名按 FreeType 的规则读取（Pillow 的 `getname()`），非 ASCII 字符变成 `?`，所以自带字体的名字以 `fonts.json` 为准。
+
+假设：Windows 上的 Pillow 也启用了 Raqm（官方 Windows 安装包自带）。

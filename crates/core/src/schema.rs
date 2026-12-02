@@ -22,6 +22,25 @@ pub fn groups(theme: &str) -> Vec<(&'static str, &'static Value)> {
         .unwrap_or_default()
 }
 
+/// The elements the exporter lays out for a theme: the schema groups, plus center-record's
+/// fixed full-canvas elements (it has no free layout; studio/layers.py SCHEMA).
+pub fn layout_groups(theme: &str) -> Vec<(&'static str, &'static Value)> {
+    static CENTER: OnceLock<Vec<(&'static str, Value)>> = OnceLock::new();
+    if theme != "center-record" {
+        return groups(theme);
+    }
+    CENTER
+        .get_or_init(|| {
+            ["cover", "arm", "info", "lyrics", "progress"]
+                .into_iter()
+                .map(|key| (key, serde_json::json!({"x": 0, "y": 0, "width": 1920, "height": 1080})))
+                .collect()
+        })
+        .iter()
+        .map(|(key, spec)| (*key, spec))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

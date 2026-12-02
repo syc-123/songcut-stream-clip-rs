@@ -27,6 +27,31 @@ jobs:
       - name: Tests
         run: cargo test --all
 
+  parity:
+    name: Compare with the Python studio (存档1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: syc-123/songcut-stream-clip
+          ref: 存档1
+          path: python-studio
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pillow
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Project rules and layout
+        run: python tests/parity/core_probe.py 3000
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - name: Fonts and text measuring
+        run: python tests/parity/render_probe.py 6
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
+
   windows:
     name: Build songcut.exe (Windows)
     runs-on: windows-latest

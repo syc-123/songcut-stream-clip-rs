@@ -7,3 +7,7 @@ license.workspace = true
 
 [dependencies]
 songcut-core = { path = "../core" }
+rustybuzz = "0.20"
+serde_json.workspace = true
+unicode-script = "0.5.9"
+unicode-general-category = "1.1.0"
