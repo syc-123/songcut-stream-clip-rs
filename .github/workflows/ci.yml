@@ -74,6 +74,19 @@ jobs:
         run: python tests/parity/image_probe.py 80
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - name: Whole exports through the HTTP API (MP4s must be identical)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          cargo build --release -p songcut-studio
+          python tests/parity/export_compare.py --keep export-diff
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: export-diff
+          path: export-diff
+          if-no-files-found: ignore
 
   windows:
     name: Build songcut.exe (Windows)

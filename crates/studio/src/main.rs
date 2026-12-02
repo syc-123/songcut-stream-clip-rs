@@ -5,9 +5,7 @@
 //! if something else holds it, explain and stop. The page opens once the service answers.
 //! Closing the window (or 关闭制作台 on the page) stops the service.
 
-mod ffmpeg;
-mod launch;
-mod server;
+use songcut_studio::{launch, server};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -92,7 +90,11 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let app = Arc::new(server::AppState { root, web, port, shutdown: Notify::new() });
+    // Scan the fonts now (the bundled folder of this copy, then the system ones) so the editor's
+    // font list and the first export do not wait for it.
+    let bundled = web.join("fonts");
+    std::thread::spawn(move || songcut_render::fonts::init(&bundled));
+    let app = Arc::new(server::AppState { root, web, port, shutdown: Notify::new(), jobs: Default::default() });
     println!("歌切制作台已启动：{url}");
     println!("使用期间请保持此窗口打开；关闭窗口或在页面上点“关闭制作台”即可停止。");
     if options.open_browser {

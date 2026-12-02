@@ -15,13 +15,13 @@
 
 | Python（`studio/`） | 行数 | Rust |
 |---|---|---|
-| `server.py` | 507 | `crates/studio/src/server.rs`（接口已就位，导出任务待移植） |
+| `server.py` | 507 | `crates/studio/src/server.rs`、`jobs.rs`：全部接口、导出任务（校验、上传、检查视频、取消、下载、过期清理）、系统字体列表 ✅ |
 | `launch.py`、`close.py` | 167 | `crates/studio/src/launch.rs`、`main.rs` ✅ |
 | `common.py` | 322 | `crates/core`：主题、画布尺寸、唱片转速、歌词滚动、调色板 ✅；`crates/render`：字体扫描、文字测量、`fit_text`、图片解码、封面裁切 ✅、`placeholder_art` |
 | `hydrogen.py`、`center_record.py`、`portrait.py` | 690 | `crates/core/src/themes`：设置、背景取色、歌词运动、竖屏几何、流动背景（含 FFmpeg geq 表达式） ✅；绘制部分在 `crates/render/src/layers.rs` ✅ |
 | `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版 ✅；`crates/core/src/themes/contrast.rs`：取样区域、亮度时间线、取样滤镜 ✅；`crates/render/src/layers.rs`：所有主题的背景和静态图层、`transform_layer`、`clip_to_box` ✅（与 `存档1` 逐字节一致） |
 | `ass.py` | 605 | `crates/render/src/ass.rs` ✅（与 `存档1` 输出的 ASS 文件逐字节一致；阶段 2 由渲染器取代） |
-| `export.py` | 520 | `crates/studio`（FFmpeg 命令与任务） |
+| `export.py` | 520 | `crates/studio/src/export.rs`：图层素材、FFmpeg 命令、背景亮度取样、嵌入封面 ✅（导出的 MP4 与 `存档1` 逐字节一致） |
 
 ## 测试策略
 
@@ -43,7 +43,10 @@ python3 tests/parity/text_probe.py 400                                       # �
 python3 tests/parity/filter_probe.py 400                                     # 高斯模糊、BICUBIC 旋转、ImageEnhance.Color、灰度、ImageChops.add、带遮罩粘贴（逐字节一致）
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/layers_probe.py 30    # 所有主题的背景、每个静态图层、进度条底层、自由排版移动/缩放/裁切后的图层（逐字节一致）
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/ass_probe.py 120      # 歌词和进度的 ASS 文件及其白色 alpha 副本（逐字节一致）
+SONGCUT_PY=../songcut-stream-clip python3 tests/parity/export_compare.py     # 黄金对照：同时启动两个服务，经 HTTP 接口导出同一批项目
 ```
+
+`export_compare.py` 需要 FFmpeg（带 libass）和 `cargo build --release -p songcut-studio`。它把每个主题、视频素材、动态背景（自适应颜色）、竖屏视频等项目分别交给 Python 版和 Rust 版导出，逐帧比较（目前 9 个项目的 MP4 文件逐字节相同），并比较 27 个出错和取消场景的状态码与提示文字。
 
 图片处理逐字节一致：缩放照搬 Pillow 的 Resample.c（定点系数、RGBA 先预乘再缩放），叠加照搬 AlphaComposite.c；画图照搬 Draw.c 和 ImageDraw.py（不抗锯齿，直接替换像素，与 Pillow 在 RGBA 图上的行为一致）；JPEG 用 libjpeg-turbo 系的解码器（mozjpeg，与 Pillow 相同的 IDCT 和色度上采样），PNG 等格式用 `image` crate。
 

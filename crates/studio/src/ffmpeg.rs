@@ -54,7 +54,6 @@ pub fn find_ffmpeg(root: &Path) -> Option<PathBuf> {
 }
 
 /// ffprobe next to the given ffmpeg, or on PATH.
-#[allow(dead_code)] // used by the export port (Phase 1)
 pub fn find_ffprobe(ffmpeg: &Path) -> Option<PathBuf> {
     let sibling = ffmpeg.with_file_name(executable("ffprobe"));
     if sibling.is_file() {
@@ -85,11 +84,50 @@ pub fn supports_ass(ffmpeg: &Path) -> bool {
 }
 
 /// The FFmpeg to export with, or the message to show when there is none.
-#[allow(dead_code)] // used by the export port (Phase 1)
 pub fn require_ffmpeg(root: &Path) -> Result<PathBuf, String> {
     let ffmpeg = find_ffmpeg(root).ok_or("找不到 FFmpeg，请安装或设置 SONGCUT_FFMPEG")?;
     if !supports_ass(&ffmpeg) {
         return Err("当前 FFmpeg 缺少 ASS 字幕（libass）功能，请换用完整版 FFmpeg".into());
     }
     Ok(ffmpeg)
+}
+
+/// Run a command, collecting stdout / stderr, killed after `timeout`.
+pub fn output_with_timeout(
+    mut command: Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let out_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout.read_to_end(&mut buffer);
+        buffer
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stderr.read_to_end(&mut buffer);
+        buffer
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out_reader.join().unwrap_or_default(),
+        stderr: err_reader.join().unwrap_or_default(),
+    })
 }
