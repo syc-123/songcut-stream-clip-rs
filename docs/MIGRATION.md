@@ -26,7 +26,7 @@
 ## 测试策略
 
 - Rust 单元测试覆盖每个移植的函数，测试用例照搬 Python 版的单元测试。
-- 端到端：`tests/e2e/run_python_tests.py` 把 `存档1` 的 Playwright 界面测试（`tests/ui`）和预览/导出对比测试（`tests/parity`）原样运行，只把其中的 `SingleInstanceServer` 和 `render_job` 换成 `songcut`（测试工具仍用 Python，只在开发时需要）。
+- 端到端：`tests/e2e/run_python_tests.py` 把 `存档1` 的 Playwright 界面测试（`tests/ui`）和预览/导出对比测试（`tests/parity`）原样运行，只把其中的 `SingleInstanceServer` 和 `render_job` 换成 `songcut`（测试工具仍用 Python，只在开发时需要）。Windows 的 CI 机器上 Chrome 画预览里氢播放器进度条时间的方式略有不同，`存档1` 自己在那里也得 10.4（容差 10），所以 Windows 任务把 `SONGCUT_PARITY_TOLERANCE` 设为 11；CI 会同时跑一遍 Python 版作为基准。
 - 黄金对照：同一批项目分别用 `存档1` 和 Rust 版导出，逐帧比较。阶段 1 的目标是绝大部分逐帧一致；文字栅格化不同的地方必须在对比测试的容差之内。
 
 ## 自动对照（随机输入，与 `存档1` 的 Python 函数比较）
