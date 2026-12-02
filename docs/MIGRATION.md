@@ -17,7 +17,7 @@
 |---|---|---|
 | `server.py` | 507 | `crates/studio/src/server.rs`（接口已就位，导出任务待移植） |
 | `launch.py`、`close.py` | 167 | `crates/studio/src/launch.rs`、`main.rs` ✅ |
-| `common.py` | 322 | `crates/core`：主题、画布尺寸、唱片转速、歌词滚动、调色板 ✅；`crates/render`：字体扫描、文字测量、`fit_text` ✅，图片解码、封面裁切待做 |
+| `common.py` | 322 | `crates/core`：主题、画布尺寸、唱片转速、歌词滚动、调色板 ✅；`crates/render`：字体扫描、文字测量、`fit_text`、图片解码、封面裁切 ✅（`placeholder_art` 随渲染器一起做） |
 | `hydrogen.py`、`center_record.py`、`portrait.py` | 690 | `crates/core`（主题几何、取色） + `crates/render` |
 | `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版的校验与默认值 ✅；`crates/render`（静态图层）待做 |
 | `ass.py` | 605 | `crates/studio`（阶段 2 由渲染器取代） |
@@ -36,7 +36,10 @@
 ```bash
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/core_probe.py 3000    # 项目数据、自由排版、时间、唱片转速、歌词滚动
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/render_probe.py 6     # 字体名、字体列表、文字宽度、行高、省略号截断、换行
+SONGCUT_PY=../songcut-stream-clip python3 tests/parity/image_probe.py 80     # 图片解码、裁切、缩放、叠加、封面裁切（逐字节一致）
 ```
+
+图片处理逐字节一致：缩放照搬 Pillow 的 Resample.c（定点系数、RGBA 先预乘再缩放），叠加照搬 AlphaComposite.c；JPEG 用 libjpeg-turbo 系的解码器（mozjpeg，与 Pillow 相同的 IDCT 和色度上采样），PNG 等格式用 `image` crate。
 
 文字测量与 Pillow（FreeType + Raqm/HarfBuzz）逐 1/64 像素一致，做法记在 `crates/render/src/text.rs`：
 

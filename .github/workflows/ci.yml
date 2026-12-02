@@ -51,6 +51,10 @@ jobs:
         run: python tests/parity/render_probe.py 6
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - name: Images (decode, crop, resize, composite, cover)
+        run: python tests/parity/image_probe.py 80
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
 
   windows:
     name: Build songcut.exe (Windows)

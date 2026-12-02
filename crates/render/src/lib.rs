@@ -4,7 +4,11 @@
 //! Phase 2 draws every frame of the export; Phase 3 compiles it to WebAssembly for the
 //! page's preview, so the preview and the export come from the same code.
 
+pub mod artwork;
 pub mod fonts;
+pub mod image;
 pub mod text;
 
+pub use artwork::cover_image;
+pub use image::{decode_image, Filter, Image};
 pub use text::{fit_text, wrap_text, Font};
