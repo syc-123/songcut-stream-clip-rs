@@ -253,6 +253,27 @@ fn main() {
                     _ => json!(null),
                 }
             }
+            "layers" => {
+                use songcut_render::layers::{clip_to_box, transform_layer, LayoutRenderer};
+                let project = &arg["project"];
+                let renderer = LayoutRenderer::new(project, arg["use_video"].as_bool().unwrap_or(false));
+                let seconds = arg["seconds"].as_f64().unwrap_or(0.0);
+                let mut painters = serde_json::Map::new();
+                let mut moved = serde_json::Map::new();
+                for key in renderer.keys() {
+                    let image = renderer.paint(key, seconds);
+                    let spec = renderer.layout.spec(key);
+                    let bounds = (spec["x"].as_f64().unwrap_or(0.0), spec["y"].as_f64().unwrap_or(0.0));
+                    let clipped = if spec.get("clip") == Some(&json!(false)) || spec.get("resizable").is_none() {
+                        image.clone()
+                    } else {
+                        clip_to_box(&image, renderer.layout.group_box(key))
+                    };
+                    moved.insert(key.to_string(), digest(Some(transform_layer(&clipped, bounds, renderer.layout.get(key).unwrap()))));
+                    painters.insert(key.to_string(), digest(Some(image)));
+                }
+                json!({"background": digest(Some(renderer.background.clone())), "painters": painters, "progress": digest(Some(renderer.progress_layer())), "moved": moved})
+            }
             "system_fonts" => {
                 let bundled = Path::new(arg["bundled"].as_str().unwrap_or(""));
                 fonts::init(bundled);

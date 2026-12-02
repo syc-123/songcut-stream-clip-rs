@@ -62,6 +62,10 @@ jobs:
         run: python tests/parity/text_probe.py 400
       - name: Filters (blur, rotate, colour, paste)
         run: python tests/parity/filter_probe.py 400
+      - name: Still layers of every theme
+        run: python tests/parity/layers_probe.py 30
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
       - name: Images (decode, crop, resize, composite, cover)
         run: python tests/parity/image_probe.py 80
         env:

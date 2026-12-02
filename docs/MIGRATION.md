@@ -17,9 +17,9 @@
 |---|---|---|
 | `server.py` | 507 | `crates/studio/src/server.rs`（接口已就位，导出任务待移植） |
 | `launch.py`、`close.py` | 167 | `crates/studio/src/launch.rs`、`main.rs` ✅ |
-| `common.py` | 322 | `crates/core`：主题、画布尺寸、唱片转速、歌词滚动、调色板 ✅；`crates/render`：字体扫描、文字测量、`fit_text`、图片解码、封面裁切 ✅（`placeholder_art` 随渲染器一起做） |
-| `hydrogen.py`、`center_record.py`、`portrait.py` | 690 | `crates/core/src/themes`：设置、背景取色、歌词运动、竖屏几何、流动背景（含 FFmpeg geq 表达式） ✅；绘制部分随 `crates/render` |
-| `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版的校验与默认值 ✅；`crates/core/src/themes/contrast.rs`：取样区域、亮度时间线、取样滤镜 ✅；`crates/render`（静态图层）待做 |
+| `common.py` | 322 | `crates/core`：主题、画布尺寸、唱片转速、歌词滚动、调色板 ✅；`crates/render`：字体扫描、文字测量、`fit_text`、图片解码、封面裁切 ✅、`placeholder_art` |
+| `hydrogen.py`、`center_record.py`、`portrait.py` | 690 | `crates/core/src/themes`：设置、背景取色、歌词运动、竖屏几何、流动背景（含 FFmpeg geq 表达式） ✅；绘制部分在 `crates/render/src/layers.rs` ✅ |
+| `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版 ✅；`crates/core/src/themes/contrast.rs`：取样区域、亮度时间线、取样滤镜 ✅；`crates/render/src/layers.rs`：所有主题的背景和静态图层、`transform_layer`、`clip_to_box` ✅（与 `存档1` 逐字节一致） |
 | `ass.py` | 605 | `crates/studio`（阶段 2 由渲染器取代） |
 | `export.py` | 520 | `crates/studio`（FFmpeg 命令与任务） |
 
@@ -41,6 +41,7 @@ SONGCUT_PY=../songcut-stream-clip python3 tests/parity/image_probe.py 80     # �
 python3 tests/parity/draw_probe.py 800                                       # ImageDraw：矩形、圆角矩形、椭圆、扇形、弧、多边形、线（逐字节一致）
 python3 tests/parity/text_probe.py 400                                       # 文字绘制：字形、锚点、多行、半透明底色上的混合（逐字节一致）
 python3 tests/parity/filter_probe.py 400                                     # 高斯模糊、BICUBIC 旋转、ImageEnhance.Color、灰度、ImageChops.add、带遮罩粘贴（逐字节一致）
+SONGCUT_PY=../songcut-stream-clip python3 tests/parity/layers_probe.py 30    # 所有主题的背景、每个静态图层、进度条底层、自由排版移动/缩放/裁切后的图层（逐字节一致）
 ```
 
 图片处理逐字节一致：缩放照搬 Pillow 的 Resample.c（定点系数、RGBA 先预乘再缩放），叠加照搬 AlphaComposite.c；画图照搬 Draw.c 和 ImageDraw.py（不抗锯齿，直接替换像素，与 Pillow 在 RGBA 图上的行为一致）；JPEG 用 libjpeg-turbo 系的解码器（mozjpeg，与 Pillow 相同的 IDCT 和色度上采样），PNG 等格式用 `image` crate。

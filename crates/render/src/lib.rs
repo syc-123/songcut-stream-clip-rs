@@ -10,6 +10,7 @@ pub mod filters;
 pub mod fonts;
 mod ft;
 pub mod image;
+pub mod layers;
 pub mod text;
 
 pub use artwork::cover_image;
