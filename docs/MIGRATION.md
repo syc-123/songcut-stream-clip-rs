@@ -58,7 +58,7 @@ SONGCUT_PY=../songcut-stream-clip python3 tests/parity/export_compare.py     # �
 - 行高（`getmetrics`）按 FreeType：字体设了 USE_TYPO_METRICS 时用 OS/2 typo 值，向上 / 向下取整到整像素。
 - 字体名按 FreeType 的规则读取（Pillow 的 `getname()`），非 ASCII 字符变成 `?`，所以自带字体的名字以 `fonts.json` 为准。
 
-假设：Windows 上的 Pillow 也启用了 Raqm（官方 Windows 安装包自带）。对照用 Pillow 12.3.0（开发 `存档1` 时的版本）；Pillow 13 改了缩放算法，CI 固定在 12.3.0。
+Pillow 在 Windows 上没有 Raqm（官方安装包缺 FriBiDi），用的是“基本排版”：每个字按 FreeType 带 hinting 的整像素宽度排，再加旧式 `kern` 表的字距，不做 HarfBuzz 排版。所以 Rust 版在 Windows 上也用基本排版，其他系统用 Raqm（`songcut_render::text::pillow_has_raqm`，可用环境变量 `SONGCUT_TEXT_LAYOUT=raqm|basic` 指定）。两种排版都有对照：CI 在 Linux 上用 `SONGCUT_TEXT_LAYOUT=basic` 再跑一遍文字相关的对照，Windows 任务直接在 Windows 上跑对照和整段导出。对照用 Pillow 12.3.0（开发 `存档1` 时的版本）；Pillow 13 改了缩放算法，CI 固定在 12.3.0。
 
 FreeType 用 `vendor/freetype-sys-nopng`（换成了 FreeType 2.14.3 源码，与 Pillow 12 自带的版本相同；`freetype-sys` 的打包在 Windows 上缺 zlib 头文件）。FreeType 版本不同时 hinting 后的字形会差 1 像素左右，所以固定版本。文字的栅格化、锚点、遮罩混合照搬 Pillow 的 `_imagingft.c` 和 Paste.c。
 

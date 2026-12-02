@@ -133,9 +133,22 @@ pub struct Font {
     pub size: f64,
     /// Variation axis values (only the serif theme font sets weight 700).
     pub variations: Vec<(Tag, f32)>,
-    /// Pillow's "basic" layout (hinted FreeType advances, no shaping): only Pillow's built-in
-    /// fallback font uses it.
+    /// Pillow's "basic" layout (hinted FreeType advances, no shaping): Pillow's built-in
+    /// fallback font, and every font where Pillow has no Raqm (see `pillow_has_raqm`).
     pub basic_layout: bool,
+}
+
+/// Whether the Python studio's Pillow lays text out with Raqm (HarfBuzz). Pillow's Windows
+/// wheels ship Raqm without the FriBiDi library it needs, so there `ImageFont` falls back to
+/// the basic layout; the Linux and macOS wheels have it. `SONGCUT_TEXT_LAYOUT=raqm|basic`
+/// overrides this (parity probes against a Pillow built the other way).
+pub fn pillow_has_raqm() -> bool {
+    static RAQM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RAQM.get_or_init(|| match std::env::var("SONGCUT_TEXT_LAYOUT").as_deref() {
+        Ok("raqm") => true,
+        Ok("basic") => false,
+        _ => !cfg!(windows),
+    })
 }
 
 impl std::fmt::Debug for Font {
@@ -148,7 +161,7 @@ impl Font {
     pub fn load(face: &FaceRef, size: f64) -> Option<Font> {
         let data = fonts::font_data(&face.path)?;
         ttf_parser::Face::parse(&data, face.index).ok()?;
-        Some(Font { data, face: face.clone(), size, variations: Vec::new(), basic_layout: false })
+        Some(Font { data, face: face.clone(), size, variations: Vec::new(), basic_layout: !pillow_has_raqm() })
     }
 
     /// A theme font (common.py `font(name, size)`); when it is not installed, Pillow's built-in

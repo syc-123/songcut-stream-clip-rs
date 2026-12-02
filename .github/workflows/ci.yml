@@ -56,6 +56,14 @@ jobs:
         run: python tests/parity/themes_probe.py 600
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - name: Pillow's basic text layout (what Pillow does on Windows, without Raqm)
+        run: |
+          python tests/parity/render_probe.py 4
+          python tests/parity/text_probe.py 200
+          python tests/parity/ass_probe.py 40
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
+          SONGCUT_TEXT_LAYOUT: basic
       - name: Drawing (ImageDraw shapes)
         run: python tests/parity/draw_probe.py 800
       - name: Text drawing (FreeType glyphs, anchors)

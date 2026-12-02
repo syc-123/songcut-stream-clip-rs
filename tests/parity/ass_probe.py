@@ -4,6 +4,8 @@
 Usage: SONGCUT_PY=/path/to/python-repo python3 tests/parity/ass_probe.py [count]
 """
 import difflib, json, os, random, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pillow_layout  # noqa: E402,F401  (same text layout engine on both sides)
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]

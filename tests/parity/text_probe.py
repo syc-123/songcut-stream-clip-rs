@@ -4,6 +4,8 @@ Pillow's ImageDraw.text, byte for byte, on every font installed here.
 Usage: python3 tests/parity/text_probe.py [count]   (needs Pillow 12.3.0 with Raqm)
 """
 import glob, hashlib, json, os, random, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pillow_layout  # noqa: E402,F401  (same text layout engine on both sides)
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont

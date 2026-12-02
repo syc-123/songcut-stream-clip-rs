@@ -4,6 +4,8 @@ Usage: SONGCUT_PY=/path/to/python-repo python3 tests/parity/render_probe.py [tex
 Checks every font file under /usr/share/fonts and web/fonts (and SONGCUT_FONT_DIR).
 """
 import json, os, random, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pillow_layout  # noqa: E402,F401  (same text layout engine on both sides)
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]

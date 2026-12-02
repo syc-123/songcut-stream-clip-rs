@@ -5,6 +5,8 @@ layout moved / scaled / clipped it — byte for byte, for random projects of eve
 Usage: SONGCUT_PY=/path/to/python-repo python3 tests/parity/layers_probe.py [count]
 """
 import base64, hashlib, io, json, os, random, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pillow_layout  # noqa: E402,F401  (same text layout engine on both sides)
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
