@@ -20,7 +20,7 @@
 | `common.py` | 322 | `crates/core`：主题、画布尺寸、唱片转速、歌词滚动、调色板 ✅；`crates/render`：字体扫描、文字测量、`fit_text`、图片解码、封面裁切 ✅、`placeholder_art` |
 | `hydrogen.py`、`center_record.py`、`portrait.py` | 690 | `crates/core/src/themes`：设置、背景取色、歌词运动、竖屏几何、流动背景（含 FFmpeg geq 表达式） ✅；绘制部分在 `crates/render/src/layers.rs` ✅ |
 | `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版 ✅；`crates/core/src/themes/contrast.rs`：取样区域、亮度时间线、取样滤镜 ✅；`crates/render/src/layers.rs`：所有主题的背景和静态图层、`transform_layer`、`clip_to_box` ✅（与 `存档1` 逐字节一致） |
-| `ass.py` | 605 | `crates/studio`（阶段 2 由渲染器取代） |
+| `ass.py` | 605 | `crates/render/src/ass.rs` ✅（与 `存档1` 输出的 ASS 文件逐字节一致；阶段 2 由渲染器取代） |
 | `export.py` | 520 | `crates/studio`（FFmpeg 命令与任务） |
 
 ## 测试策略
@@ -42,6 +42,7 @@ python3 tests/parity/draw_probe.py 800                                       # I
 python3 tests/parity/text_probe.py 400                                       # 文字绘制：字形、锚点、多行、半透明底色上的混合（逐字节一致）
 python3 tests/parity/filter_probe.py 400                                     # 高斯模糊、BICUBIC 旋转、ImageEnhance.Color、灰度、ImageChops.add、带遮罩粘贴（逐字节一致）
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/layers_probe.py 30    # 所有主题的背景、每个静态图层、进度条底层、自由排版移动/缩放/裁切后的图层（逐字节一致）
+SONGCUT_PY=../songcut-stream-clip python3 tests/parity/ass_probe.py 120      # 歌词和进度的 ASS 文件及其白色 alpha 副本（逐字节一致）
 ```
 
 图片处理逐字节一致：缩放照搬 Pillow 的 Resample.c（定点系数、RGBA 先预乘再缩放），叠加照搬 AlphaComposite.c；画图照搬 Draw.c 和 ImageDraw.py（不抗锯齿，直接替换像素，与 Pillow 在 RGBA 图上的行为一致）；JPEG 用 libjpeg-turbo 系的解码器（mozjpeg，与 Pillow 相同的 IDCT 和色度上采样），PNG 等格式用 `image` crate。
@@ -59,3 +60,5 @@ SONGCUT_PY=../songcut-stream-clip python3 tests/parity/layers_probe.py 30    # �
 FreeType 用 `vendor/freetype-sys-nopng`（换成了 FreeType 2.14.3 源码，与 Pillow 12 自带的版本相同；`freetype-sys` 的打包在 Windows 上缺 zlib 头文件）。FreeType 版本不同时 hinting 后的字形会差 1 像素左右，所以固定版本。文字的栅格化、锚点、遮罩混合照搬 Pillow 的 `_imagingft.c` 和 Paste.c。
 
 已知差异：`Image.effect_noise` 用的是 C 库的 rand()，各系统不同；Rust 版用 Windows 上新进程的 rand() 序列（沉浸歌词封面背景的细微噪点）。可变字体（文件名带 `[wght]`、`-VF` 之类）里依赖上下文替换（calt）的字，少数情况下与 Pillow 的字形不同；工作台自带的可变字体本来就不用于导出。
+
+ASS 文件要逐字节一致，数字必须按 Python 的规则打印：整数和浮点数不同（`854` 与 `854.0`），所以 `songcut_core::py::Num` 保留 Python 的 int / float 类型，自由排版的数值也记录了它在 Python 里的类型（未保存的值取 schema 里的整数默认值，被夹到上下限时变成那个整数）。立方用 `powf(3.0)`（与 Python 的 `**` 一样走 C 库的 pow），JSON 浮点数解析开启 `float_roundtrip`。Windows 上 Python 写文本会把换行写成 CRLF，`ass::platform_newlines` 照做。

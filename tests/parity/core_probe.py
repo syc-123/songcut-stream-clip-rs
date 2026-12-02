@@ -55,6 +55,19 @@ def lyrics():
             for _ in range(rng.randint(0, 6))]
 
 
+def same_types(a, b):
+    """Like same(), but ints and floats must match too (they print differently)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_types(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same_types(x, y) for x, y in zip(a, b))
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and type(a) is not type(b):
+        return False
+    return same(a, b)
+
+
 def same(a, b):
     if isinstance(a, dict) and isinstance(b, dict):
         return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
@@ -88,7 +101,7 @@ def main():
     text = "\n".join(json.dumps({"fn": name, "arg": arg}, allow_nan=True) for name, arg, _ in cases)
     output = subprocess.run(exe, input=text, capture_output=True, text=True, cwd=ROOT, check=True).stdout.splitlines()
     failures = [(name, arg, expected, json.loads(got)) for (name, arg, expected), got in zip(cases, output)
-                if not same(expected, json.loads(got))]
+                if not (same_types if name == "normalize_layout" else same)(expected, json.loads(got))]
     for failure in failures[:10]:
         print("MISMATCH", json.dumps(failure, ensure_ascii=False, default=str)[:600])
     print(f"{len(cases) - len(failures)}/{len(cases)} match")

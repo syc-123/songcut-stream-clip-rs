@@ -3,12 +3,22 @@
 use serde_json::{json, Value};
 
 use crate::parse_time;
+use crate::py::Num;
 use crate::themes::hydrogen;
 
 pub const LABEL: (f64, f64, f64) = (800.0, 250.0, 320.0);
 
-fn ease(value: f64) -> f64 {
-    1.0 - (1.0 - value.clamp(0.0, 1.0)).powi(3)
+/// `ease` with Python's result types: clamped inputs give the ints 0 / 1 (they print as
+/// "854" rather than "854.0" in the ASS text).
+pub fn ease_num(value: f64) -> Num {
+    // min(1, value) keeps the int 1 unless value < 1; max(0, ...) keeps the int 0 unless > 0.
+    if value.is_nan() || value >= 1.0 {
+        return Num::Int(1);
+    }
+    if value <= 0.0 {
+        return Num::Int(0);
+    }
+    Num::Float(1.0 - (1.0 - value).powf(3.0))
 }
 
 /// A line on screen: index into the lyrics, opacity and vertical offset.
@@ -17,6 +27,8 @@ pub struct Motion {
     pub index: usize,
     pub alpha: f64,
     pub offset: f64,
+    /// `offset` with Python's int / float type.
+    pub offset_num: Num,
 }
 
 pub fn lyric_motion(lines: &[Value], seconds: f64) -> Vec<Motion> {
@@ -35,16 +47,15 @@ pub fn lyric_motion(lines: &[Value], seconds: f64) -> Vec<Motion> {
         if end <= start || seconds >= end + 0.3 {
             continue;
         }
-        let entered = ease((end - start) / 0.3);
-        let exited = ease((seconds - end) / 0.3);
-        rows.push(Motion {
-            index,
-            alpha: entered * (1.0 - exited),
-            offset: 72.0 * (1.0 - entered) * (1.0 - exited) - 72.0 * exited,
-        });
+        let entered = ease_num((end - start) / 0.3);
+        let exited = ease_num((seconds - end) / 0.3);
+        let one = Num::Int(1);
+        let offset = Num::Int(72) * (one - entered) * (one - exited) - Num::Int(72) * exited;
+        rows.push(Motion { index, alpha: (entered * (one - exited)).f(), offset: offset.f(), offset_num: offset });
     }
-    let progress = ease((seconds - time(selected)) / 0.3);
-    rows.push(Motion { index: selected, alpha: progress, offset: 72.0 * (1.0 - progress) });
+    let progress = ease_num((seconds - time(selected)) / 0.3);
+    let offset = Num::Int(72) * (Num::Int(1) - progress);
+    rows.push(Motion { index: selected, alpha: progress.f(), offset: offset.f(), offset_num: offset });
     rows
 }
 

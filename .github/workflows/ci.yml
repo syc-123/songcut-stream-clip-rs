@@ -66,6 +66,10 @@ jobs:
         run: python tests/parity/layers_probe.py 30
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - name: ASS overlays (lyrics, progress)
+        run: python tests/parity/ass_probe.py 120
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
       - name: Images (decode, crop, resize, composite, cover)
         run: python tests/parity/image_probe.py 80
         env:

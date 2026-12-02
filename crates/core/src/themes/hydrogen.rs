@@ -157,7 +157,7 @@ pub fn theme_ink(project: &Value) -> [&'static str; 4] {
 }
 
 fn ease(progress: f64) -> f64 {
-    1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
+    1.0 - (1.0 - progress.clamp(0.0, 1.0)).powf(3.0)
 }
 
 /// One lyric line wrapped for the hydrogen column (hydrogen.prepare_lyrics).

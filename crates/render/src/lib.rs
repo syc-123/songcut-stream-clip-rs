@@ -5,6 +5,7 @@
 //! page's preview, so the preview and the export come from the same code.
 
 pub mod artwork;
+pub mod ass;
 pub mod draw;
 pub mod filters;
 pub mod fonts;

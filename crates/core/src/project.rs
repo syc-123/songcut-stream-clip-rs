@@ -68,7 +68,7 @@ pub fn scroll_center_index(lyrics: &[Value], seconds: f64) -> f64 {
         return target as f64;
     }
     let progress = ((seconds - start) / 0.3).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - progress).powi(3);
+    let eased = 1.0 - (1.0 - progress).powf(3.0);
     (target - 1) as f64 + eased
 }
 

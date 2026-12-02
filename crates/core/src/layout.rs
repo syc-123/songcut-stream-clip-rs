@@ -4,6 +4,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::project::theme_of;
+use crate::py::Num;
 use crate::{py, schema};
 
 /// One option of an element (all current options are percentages; booleans are kept for
@@ -37,6 +38,21 @@ pub struct Transform {
     pub font: Option<String>,
     pub sizes: Vec<(String, f64)>,
     pub options: Vec<(String, OptionValue)>,
+    /// The same values as Python numbers (int or float), for text output that must match.
+    pub nums: TransformNums,
+}
+
+/// Transform values with Python's int / float distinction (a missing value takes the schema's
+/// int default; a saved value becomes a float, or the int bound it was clamped to).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TransformNums {
+    pub x: Option<Num>,
+    pub y: Option<Num>,
+    pub scale: Option<Num>,
+    pub width: Option<Num>,
+    pub height: Option<Num>,
+    pub sizes: Vec<(String, Num)>,
+    pub options: Vec<(String, Num)>,
 }
 
 impl Transform {
@@ -50,18 +66,30 @@ impl Transform {
 
     /// The same dictionary the Python studio builds (used by tests and the parity probe).
     pub fn to_json(&self, spec: &Value) -> Value {
+        let num = |value: Option<Num>, fallback: f64| match value {
+            Some(Num::Int(v)) => json!(v),
+            Some(Num::Float(v)) => json!(v),
+            None => json!(fallback),
+        };
         let mut map = Map::new();
-        map.insert("x".into(), json!(self.x));
-        map.insert("y".into(), json!(self.y));
-        map.insert("scale".into(), json!(self.scale));
+        map.insert("x".into(), num(self.nums.x, self.x));
+        map.insert("y".into(), num(self.nums.y, self.y));
+        map.insert("scale".into(), num(self.nums.scale, self.scale));
         map.insert("visible".into(), json!(self.visible));
         if let (Some(width), Some(height)) = (self.width, self.height) {
-            map.insert("width".into(), json!(width));
-            map.insert("height".into(), json!(height));
+            map.insert("width".into(), num(self.nums.width, width));
+            map.insert("height".into(), num(self.nums.height, height));
         }
         if spec.get("texts").is_some_and(py::truthy) {
             map.insert("font".into(), json!(self.font.clone().unwrap_or_default()));
-            let sizes: Map<String, Value> = self.sizes.iter().map(|(key, size)| (key.clone(), json!(size))).collect();
+            let sizes: Map<String, Value> = self
+                .sizes
+                .iter()
+                .map(|(key, size)| {
+                    let exact = self.nums.sizes.iter().find(|(name, _)| name == key).map(|(_, value)| *value);
+                    (key.clone(), num(exact, *size))
+                })
+                .collect();
             map.insert("sizes".into(), Value::Object(sizes));
         }
         if spec.get("options").is_some_and(py::truthy) {
@@ -69,9 +97,10 @@ impl Transform {
                 .options
                 .iter()
                 .map(|(key, value)| {
+                    let exact = self.nums.options.iter().find(|(name, _)| name == key).map(|(_, value)| *value);
                     let value = match value {
                         OptionValue::Bool(flag) => json!(flag),
-                        OptionValue::Number(number) => json!(number),
+                        OptionValue::Number(number) => num(exact, *number),
                     };
                     (key.clone(), value)
                 })
@@ -82,6 +111,11 @@ impl Transform {
     }
 }
 
+/// A schema number as Python reads it (JSON ints stay ints).
+fn spec_num(spec: &Value, key: &str) -> Num {
+    spec.get(key).and_then(Num::from_json).unwrap_or(Num::Int(0))
+}
+
 fn spec_number(spec: &Value, key: &str) -> f64 {
     spec.get(key).and_then(py::float).unwrap_or(0.0)
 }
@@ -90,20 +124,28 @@ fn spec_number(spec: &Value, key: &str) -> f64 {
 pub fn normalize_transform(spec: &Value, value: &Value) -> Transform {
     let empty = Map::new();
     let value = value.as_object().unwrap_or(&empty);
+    let x = py::finite_num(value.get("x"), Num::Int(0), Num::Int(-1920), Num::Int(1920));
+    let y = py::finite_num(value.get("y"), Num::Int(0), Num::Int(-1920), Num::Int(1920));
+    let scale = py::finite_num(value.get("scale"), Num::Int(1), Num::Float(0.25), Num::Int(2));
     let mut result = Transform {
-        x: py::finite(value.get("x"), 0.0, -1920.0, 1920.0),
-        y: py::finite(value.get("y"), 0.0, -1920.0, 1920.0),
-        scale: py::finite(value.get("scale"), 1.0, 0.25, 2.0),
+        x: x.f(),
+        y: y.f(),
+        scale: scale.f(),
         visible: value.get("visible") != Some(&Value::Bool(false)),
         width: None,
         height: None,
         font: None,
         sizes: Vec::new(),
         options: Vec::new(),
+        nums: TransformNums { x: Some(x), y: Some(y), scale: Some(scale), ..TransformNums::default() },
     };
     if spec.get("resizable").is_some_and(py::truthy) {
-        result.width = Some(py::finite(value.get("width"), spec_number(spec, "width"), 20.0, 3840.0));
-        result.height = Some(py::finite(value.get("height"), spec_number(spec, "height"), 20.0, 2160.0));
+        let width = py::finite_num(value.get("width"), spec_num(spec, "width"), Num::Int(20), Num::Int(3840));
+        let height = py::finite_num(value.get("height"), spec_num(spec, "height"), Num::Int(20), Num::Int(2160));
+        result.width = Some(width.f());
+        result.height = Some(height.f());
+        result.nums.width = Some(width);
+        result.nums.height = Some(height);
     }
     let has_options = spec.get("options").is_some_and(py::truthy);
     if let Some(texts) = spec.get("texts").filter(|texts| py::truthy(texts)).and_then(Value::as_object) {
@@ -122,19 +164,20 @@ pub fn normalize_transform(spec: &Value, value: &Value) -> Transform {
         for (key, text) in texts {
             let saved = py::finite_number(sizes.and_then(|sizes| sizes.get(key))).map(|size| size.clamp(-1e9, 1e9));
             let factor = legacy.and_then(|legacy| legacy.get(key)).and_then(py::float).unwrap_or(1.0);
-            let default = spec_number(text, "size");
+            let default = spec_num(text, "size");
             let size = match saved {
                 Some(saved) => {
                     let scaled = saved * factor;
                     if scaled.is_finite() {
-                        scaled.clamp(6.0, 300.0)
+                        py::min(Num::Int(300), py::max(Num::Int(6), Num::Float(scaled)))
                     } else {
                         default
                     }
                 }
                 None => default,
             };
-            result.sizes.push((key.clone(), size));
+            result.sizes.push((key.clone(), size.f()));
+            result.nums.sizes.push((key.clone(), size));
         }
     }
     if let Some(options) = spec.get("options").filter(|options| py::truthy(options)).and_then(Value::as_object) {
@@ -147,12 +190,14 @@ pub fn normalize_transform(spec: &Value, value: &Value) -> Transform {
                     Some(saved) => saved != &Value::Bool(false),
                 })
             } else {
-                OptionValue::Number(py::finite(
+                let number = py::finite_num(
                     saved,
-                    spec_number(option, "default"),
-                    spec_number(option, "min"),
-                    spec_number(option, "max"),
-                ))
+                    spec_num(option, "default"),
+                    spec_num(option, "min"),
+                    spec_num(option, "max"),
+                );
+                result.nums.options.push((key.clone(), number));
+                OptionValue::Number(number.f())
             };
             result.options.push((key.clone(), value));
         }
@@ -216,6 +261,37 @@ impl Layout {
         })
     }
 
+    /// group_box with Python number types.
+    pub fn group_box_num(&self, key: &str) -> (Num, Num, Num, Num) {
+        let spec = self.spec(key);
+        let nums = self.get(key).map(|t| &t.nums);
+        (
+            spec_num(spec, "x"),
+            spec_num(spec, "y"),
+            nums.and_then(|n| n.width).unwrap_or_else(|| spec_num(spec, "width")),
+            nums.and_then(|n| n.height).unwrap_or_else(|| spec_num(spec, "height")),
+        )
+    }
+
+    /// group_size with Python number types.
+    pub fn group_size_num(&self, key: &str, text: &str) -> Num {
+        self.get(key)
+            .and_then(|t| t.nums.sizes.iter().find(|(name, _)| name == text).map(|(_, value)| *value))
+            .unwrap_or_else(|| {
+                self.spec(key)
+                    .get("texts")
+                    .and_then(|texts| texts.get(text))
+                    .map_or(Num::Int(16), |t| spec_num(t, "size"))
+            })
+    }
+
+    /// group_option with Python number types.
+    pub fn group_option_num(&self, key: &str, option: &str) -> Option<Num> {
+        self.get(key)
+            .and_then(|t| t.nums.options.iter().find(|(name, _)| name == option).map(|(_, value)| *value))
+            .or_else(|| self.spec(key).get("options")?.get(option)?.get("default").and_then(Num::from_json))
+    }
+
     pub fn to_json(&self) -> Value {
         let map: Map<String, Value> =
             self.items.iter().map(|(key, transform)| (key.to_string(), transform.to_json(self.spec(key)))).collect();
@@ -269,17 +345,14 @@ mod tests {
         let project = json!({"theme": "flow-player", "layouts": {"flow-player": {
             "cover": {"scale": "inf", "x": "nan"}, "info": {"visible": false}}}});
         let result = layout(project);
-        assert_eq!(
-            result["cover"],
-            json!({"x": 0.0, "y": 0.0, "scale": 1.0, "visible": true, "width": 560.0, "height": 560.0})
-        );
+        assert_eq!(result["cover"], json!({"x": 0, "y": 0, "scale": 1, "visible": true, "width": 560, "height": 560}));
         assert_eq!(result["info"]["visible"], json!(false));
     }
 
     #[test]
     fn scale_is_clamped() {
         let result = layout(json!({"theme": "flow-player", "layouts": {"flow-player": {"cover": {"scale": 9}}}}));
-        assert_eq!(result["cover"]["scale"], json!(2.0));
+        assert_eq!(result["cover"]["scale"], json!(2));
     }
 
     #[test]
@@ -308,7 +381,7 @@ mod tests {
         let layout = normalize_layout(&project);
         let info = layout.get("info").unwrap();
         assert_eq!((info.width, info.height, info.font.as_deref()), (Some(3840.0), Some(40.0), Some("SimHei")));
-        assert_eq!(layout.to_json()["info"]["sizes"], json!({"title": 30.0, "artist": 6.0, "album": 17.0}));
+        assert_eq!(layout.to_json()["info"]["sizes"], json!({"title": 30.0, "artist": 6, "album": 17}));
         assert_eq!(layout.group_box("info"), (90.0, 700.0, 3840.0, 40.0));
         assert_eq!(layout.group_font("info"), "SimHei");
         assert_eq!(layout.group_font("progress"), "Consolas");
@@ -318,20 +391,20 @@ mod tests {
     #[test]
     fn current_lyric_options_and_old_sizes() {
         let fresh = layout(json!({"theme": "flow-player"}));
-        assert_eq!(fresh["lyrics"]["options"], json!({"activeScale": 118.0, "lineSpacing": 100.0}));
+        assert_eq!(fresh["lyrics"]["options"], json!({"activeScale": 118, "lineSpacing": 100}));
         let old =
             layout(json!({"theme": "flow-player", "layouts": {"flow-player": {"lyrics": {"sizes": {"main": 39}}}}}));
         assert!((old["lyrics"]["sizes"]["main"].as_f64().unwrap() - 33.0).abs() < 0.05);
         let new = layout(json!({"theme": "flow-player", "layouts": {"flow-player": {"lyrics": {
             "sizes": {"main": 39}, "options": {"activeBold": false, "activeScale": 50, "lineSpacing": 400}}}}}));
         assert_eq!(new["lyrics"]["sizes"]["main"], json!(39.0));
-        assert_eq!(new["lyrics"]["options"], json!({"activeScale": 100.0, "lineSpacing": 300.0}));
+        assert_eq!(new["lyrics"]["options"], json!({"activeScale": 100, "lineSpacing": 300}));
     }
 
     #[test]
     fn other_themes_keep_the_simple_transform() {
         let result = layout(json!({"theme": "vinyl-player"}));
-        assert_eq!(result["cover"], json!({"x": 0.0, "y": 0.0, "scale": 1.0, "visible": true}));
+        assert_eq!(result["cover"], json!({"x": 0, "y": 0, "scale": 1, "visible": true}));
         let center = normalize_layout(&json!({"theme": "center-record"}));
         let keys: Vec<&str> = center.items.iter().map(|(key, _)| *key).collect();
         assert_eq!(keys, ["cover", "arm", "info", "lyrics", "progress"]);

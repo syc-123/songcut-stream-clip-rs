@@ -274,6 +274,12 @@ fn main() {
                 }
                 json!({"background": digest(Some(renderer.background.clone())), "painters": painters, "progress": digest(Some(renderer.progress_layer())), "moved": moved})
             }
+            "ass" => {
+                use songcut_render::ass::{alpha_ass_text, ass_text, Only};
+                let contrast: Option<Vec<f64>> = arg["contrast"].as_array().map(|items| items.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect());
+                let text = ass_text(&arg["project"], arg["duration"].as_f64().unwrap_or(1.0), Only::parse(arg["only"].as_str()), contrast.as_deref());
+                json!({"text": text, "alpha": alpha_ass_text(&text)})
+            }
             "system_fonts" => {
                 let bundled = Path::new(arg["bundled"].as_str().unwrap_or(""));
                 fonts::init(bundled);

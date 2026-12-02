@@ -23,7 +23,7 @@ pub mod turntable {
 }
 
 pub fn ease(value: f64) -> f64 {
-    1.0 - (1.0 - value.clamp(0.0, 1.0)).powi(3)
+    1.0 - (1.0 - value.clamp(0.0, 1.0)).powf(3.0)
 }
 
 /// A text size of an element (`sizes[key]`; missing sizes are 0).
