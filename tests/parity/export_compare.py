@@ -268,6 +268,9 @@ def main() -> int:
                     extrema = ImageChops.difference(a, b).getextrema()
                     diff = max(high for _, high in extrema)
                     worst = max(worst, diff)
+                    if diff:
+                        changed = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 8 else 0)
+                        print(f"    frame {index} at {moments[index]}s: differs in {changed.getbbox()}")
                     if diff and args.keep:
                         args.keep.mkdir(parents=True, exist_ok=True)
                         a.save(args.keep / f"{case['name']}-{index}-python.png")

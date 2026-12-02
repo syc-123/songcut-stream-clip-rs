@@ -6,7 +6,7 @@
 - **导出更快**：每一帧由 Rust 在多个核心上并行渲染，FFmpeg 只负责解码和编码；
 - **预览和导出出自同一份渲染代码**（编译成 WebAssembly 给网页预览用），效果天然一致。
 
-> 当前进度：**阶段 0（框架）已完成**——`songcut.exe` 能打开网页、检测和接管旧版制作台、转换 GIF 背景；**视频导出还在移植中**（阶段 1），这期间请继续用 Python 版的 `存档1` 导出。详见 [docs/MIGRATION.md](docs/MIGRATION.md)。
+> 当前进度：**阶段 1 已完成**——`songcut.exe` 已能独立完成全部功能，包括视频导出；同一项目导出的 MP4 与 Python 版 `存档1` 逐字节相同，可以直接替换 Python 版使用。下一步（阶段 2）是让 Rust 自己合成每一帧以加快导出。详见 [docs/MIGRATION.md](docs/MIGRATION.md)。
 
 ## 使用（Windows）
 
@@ -26,6 +26,14 @@
 cargo run --bin songcut          # 启动制作台（开发时直接使用仓库里的 web/）
 cargo test --all                 # 单元测试
 cargo fmt --all && cargo clippy --all-targets -- -D warnings
+```
+
+与 Python 版（`存档1`）对照（需要 FFmpeg、Python、Pillow 12.3.0；界面测试还需要 `pip install playwright` 和 Chrome）：
+
+```
+cargo build --release -p songcut-studio
+SONGCUT_PY=../songcut-stream-clip python3 tests/parity/export_compare.py     # 两个版本导出同一批项目，逐帧比较
+SONGCUT_PY=../songcut-stream-clip python3 tests/e2e/run_python_tests.py      # 用 Python 版的界面测试和预览/导出对比测试检验 songcut
 ```
 
 | 目录 | 作用 |
