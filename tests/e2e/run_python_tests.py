@@ -6,7 +6,9 @@ Both start `studio.server.SingleInstanceServer` and call `studio.export.render_j
 runner swaps those two for the Rust service before the tests are imported, so every request
 and every exported frame comes from songcut. The tests themselves are used unchanged.
 
-Run:  SONGCUT_PY=/path/to/python-studio python tests/e2e/run_python_tests.py [ui|parity ...]
+Run:  SONGCUT_PY=/path/to/python-studio python tests/e2e/run_python_tests.py [--baseline] [ui|parity ...]
+      --baseline runs the same tests against the Python studio itself (to tell a songcut
+      difference from one of the machine, e.g. Chrome's fonts in the preview).
 Needs FFmpeg with libass, Playwright + Chrome/Chromium, Pillow 12.3.0 and a release build
 (cargo build --release -p songcut-studio).
 """
@@ -132,12 +134,15 @@ def rust_render_job(job: dict, ffmpeg: str, attach_process=None, clean_job_files
 
 
 def main(argv: list[str]) -> int:
-    if not EXE.is_file():
-        print(f"build first: cargo build --release -p songcut-studio ({EXE})")
-        return 2
-    from studio import export, server
-    server.SingleInstanceServer = RustServer
-    export.render_job = rust_render_job
+    baseline = "--baseline" in argv
+    argv = [arg for arg in argv if arg != "--baseline"]
+    if not baseline:
+        if not EXE.is_file():
+            print(f"build first: cargo build --release -p songcut-studio ({EXE})")
+            return 2
+        from studio import export, server
+        server.SingleInstanceServer = RustServer
+        export.render_job = rust_render_job
     names = argv or list(SUITES)
     suite = unittest.TestSuite()
     loader = unittest.TestLoader()

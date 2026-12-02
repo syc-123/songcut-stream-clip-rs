@@ -183,6 +183,13 @@ jobs:
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
           PYTHONUTF8: "1"
+      # Reference: 存档1's own preview/export test with the Python studio on this machine.
+      - name: Python preview/export test against the Python studio (baseline)
+        continue-on-error: true
+        run: python tests/e2e/run_python_tests.py --baseline parity
+        env:
+          SONGCUT_PY: ${{ github.workspace }}/python-studio
+          PYTHONUTF8: "1"
       - name: Python UI and preview/export tests against songcut
         run: python tests/e2e/run_python_tests.py
         env:
