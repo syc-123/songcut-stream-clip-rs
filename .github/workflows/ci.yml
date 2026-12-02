@@ -60,6 +60,8 @@ jobs:
         run: python tests/parity/draw_probe.py 800
       - name: Text drawing (FreeType glyphs, anchors)
         run: python tests/parity/text_probe.py 400
+      - name: Filters (blur, rotate, colour, paste)
+        run: python tests/parity/filter_probe.py 400
       - name: Images (decode, crop, resize, composite, cover)
         run: python tests/parity/image_probe.py 80
         env:

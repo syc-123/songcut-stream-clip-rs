@@ -254,6 +254,16 @@ impl Image {
         self.resize(width, height, filter, Some(area))
     }
 
+    /// Mode RGBA -> RGBa (premultiplied alpha), as Pillow converts before transforms.
+    pub(crate) fn premultiplied_copy(&self) -> Image {
+        self.premultiplied()
+    }
+
+    /// Mode RGBa -> RGBA.
+    pub(crate) fn unpremultiplied_copy(self) -> Image {
+        self.unpremultiplied()
+    }
+
     /// Mode RGBA -> RGBa (Convert.c rgbA2rgba).
     fn premultiplied(&self) -> Image {
         let mut out = self.clone();

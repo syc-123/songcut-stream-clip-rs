@@ -231,6 +231,28 @@ fn main() {
                     digest(Some(image))
                 }
             }
+            "filter" => {
+                let image = data_uri_bytes(arg["uri"].as_str().unwrap_or("")).and_then(|bytes| Image::decode(&bytes));
+                let other = data_uri_bytes(arg["other"].as_str().unwrap_or("")).and_then(|bytes| Image::decode(&bytes));
+                let value = arg["value"].as_f64().unwrap_or(0.0);
+                let gray_digest = |gray: Gray| json!([gray.width, gray.height, Sha256::digest(&gray.data).iter().map(|byte| format!("{byte:02x}")).collect::<String>()]);
+                match (arg["op"].as_str().unwrap_or(""), image) {
+                    ("blur", Some(image)) => digest(Some(image.gaussian_blur(value))),
+                    ("blur_gray", Some(image)) => gray_digest(image.channel(0).gaussian_blur(value)),
+                    ("color", Some(image)) => digest(Some(image.enhance_color(value))),
+                    ("rotate", Some(image)) => digest(Some(image.rotate_bicubic(value, arg["expand"].as_bool().unwrap_or(false)))),
+                    ("gray", Some(image)) => gray_digest(image.to_gray()),
+                    ("add", Some(image)) => gray_digest(image.channel(0).add(&image.channel(1), 1.0, -128)),
+                    ("paste", Some(mut image)) => {
+                        if let Some(other) = other {
+                            let mask = other.channel(3);
+                            image.paste(&other, arg["x"].as_i64().unwrap_or(0), arg["y"].as_i64().unwrap_or(0), Some(&mask));
+                        }
+                        digest(Some(image))
+                    }
+                    _ => json!(null),
+                }
+            }
             "system_fonts" => {
                 let bundled = Path::new(arg["bundled"].as_str().unwrap_or(""));
                 fonts::init(bundled);
