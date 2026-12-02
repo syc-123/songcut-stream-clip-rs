@@ -6,6 +6,7 @@
 
 pub mod artwork;
 pub mod fonts;
+mod ft;
 pub mod image;
 pub mod text;
 

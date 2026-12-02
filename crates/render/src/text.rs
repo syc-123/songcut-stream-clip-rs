@@ -15,6 +15,9 @@ pub struct Font {
     pub size: f64,
     /// Variation axis values (only the serif theme font sets weight 700).
     pub variations: Vec<(Tag, f32)>,
+    /// Pillow's "basic" layout (hinted FreeType advances, no shaping): only Pillow's built-in
+    /// fallback font uses it.
+    pub basic_layout: bool,
 }
 
 impl std::fmt::Debug for Font {
@@ -27,12 +30,15 @@ impl Font {
     pub fn load(face: &FaceRef, size: f64) -> Option<Font> {
         let data = fonts::font_data(&face.path)?;
         ttf_parser::Face::parse(&data, face.index).ok()?;
-        Some(Font { data, face: face.clone(), size, variations: Vec::new() })
+        Some(Font { data, face: face.clone(), size, variations: Vec::new(), basic_layout: false })
     }
 
-    /// A theme font (common.py `font(name, size)`); `None` when the theme font is not installed.
+    /// A theme font (common.py `font(name, size)`); when it is not installed, Pillow's built-in
+    /// font (`ImageFont.load_default(size)`), like the Python studio.
     pub fn theme(name: &str, size: f64) -> Option<Font> {
-        let path = fonts::theme_font_path(name)?;
+        let Some(path) = fonts::theme_font_path(name) else {
+            return Some(Font::pillow_default(size));
+        };
         let mut font = Font::load(&FaceRef { path: path.clone(), index: 0 }, size)?;
         if path.file_name().is_some_and(|file| file == "NotoSerifSC-VF.ttf") {
             // Pillow set_variation_by_axes([700]): the first axis (weight) at 700.
@@ -41,6 +47,14 @@ impl Font {
             }
         }
         Some(font)
+    }
+
+    /// Pillow's built-in font: the reduced Aileron Regular embedded in ImageFont.load_default.
+    pub fn pillow_default(size: f64) -> Font {
+        static DATA: std::sync::OnceLock<Arc<Vec<u8>>> = std::sync::OnceLock::new();
+        let data = DATA.get_or_init(|| Arc::new(include_bytes!("../assets/pillow-default-aileron.ttf").to_vec()));
+        let face = FaceRef { path: "<pillow-default>".into(), index: 0 };
+        Font { data: data.clone(), face, size, variations: Vec::new(), basic_layout: true }
     }
 
     /// common.py `family_font`: a chosen family, else the theme font `fallback`.
@@ -80,6 +94,9 @@ impl Font {
     pub fn length(&self, text: &str) -> f64 {
         if text.is_empty() {
             return 0.0;
+        }
+        if self.basic_layout {
+            return self.basic_length(text);
         }
         let face = self.face_ref();
         let upem = i64::from(face.units_per_em());
@@ -133,6 +150,33 @@ impl Font {
             }
         }
         total as f64 / 64.0
+    }
+
+    /// Pillow text_layout_fallback: hinted FreeType advances plus (oddly scaled) legacy kerning.
+    // FT_Pos is 32 bits on Windows and 64 bits elsewhere.
+    #[allow(clippy::useless_conversion)]
+    fn basic_length(&self, text: &str) -> f64 {
+        let total = crate::ft::with_face(self, |face| {
+            let has_kerning = face.has_kerning();
+            let mut advances: Vec<i64> = Vec::new();
+            let mut last_index = 0;
+            for char in text.chars() {
+                let index = face.get_char_index(char as usize).unwrap_or(0);
+                face.load_glyph(index, freetype::face::LoadFlag::DEFAULT).ok()?;
+                if has_kerning && last_index != 0 && index != 0 {
+                    if let Ok(delta) = face.get_kerning(last_index, index, freetype::face::KerningMode::KerningDefault)
+                    {
+                        if let Some(previous) = advances.last_mut() {
+                            *previous += ((i64::from(delta.x) + 32) & -64) >> 6;
+                        }
+                    }
+                }
+                advances.push(i64::from(face.glyph().metrics().horiAdvance));
+                last_index = index;
+            }
+            Some(advances.iter().sum::<i64>())
+        });
+        total.flatten().unwrap_or(0) as f64 / 64.0
     }
 
     /// (ascent, descent) in whole pixels (Pillow `getmetrics`).
