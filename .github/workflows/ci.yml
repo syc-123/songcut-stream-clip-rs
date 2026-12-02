@@ -190,11 +190,15 @@ jobs:
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
           PYTHONUTF8: "1"
+      # On this runner Chrome draws the preview's hydrogen progress times slightly differently:
+      # 存档1 itself scores 10.4 there (see the baseline step), so the tolerance is calibrated
+      # with the test's own SONGCUT_PARITY_TOLERANCE knob. The exports are byte-identical anyway.
       - name: Python UI and preview/export tests against songcut
         run: python tests/e2e/run_python_tests.py
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
           SONGCUT_E2E_REQUIRED: "1"
+          SONGCUT_PARITY_TOLERANCE: "11"
           PYTHONUTF8: "1"
       - uses: actions/upload-artifact@v4
         if: failure()
