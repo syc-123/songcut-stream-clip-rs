@@ -18,8 +18,8 @@
 | `server.py` | 507 | `crates/studio/src/server.rs`（接口已就位，导出任务待移植） |
 | `launch.py`、`close.py` | 167 | `crates/studio/src/launch.rs`、`main.rs` ✅ |
 | `common.py` | 322 | `crates/core`：主题、画布尺寸、唱片转速、歌词滚动、调色板 ✅；`crates/render`：字体扫描、文字测量、`fit_text`、图片解码、封面裁切 ✅（`placeholder_art` 随渲染器一起做） |
-| `hydrogen.py`、`center_record.py`、`portrait.py` | 690 | `crates/core`（主题几何、取色） + `crates/render` |
-| `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版的校验与默认值 ✅；`crates/render`（静态图层）待做 |
+| `hydrogen.py`、`center_record.py`、`portrait.py` | 690 | `crates/core/src/themes`：设置、背景取色、歌词运动、竖屏几何、流动背景（含 FFmpeg geq 表达式） ✅；绘制部分随 `crates/render` |
+| `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版的校验与默认值 ✅；`crates/core/src/themes/contrast.rs`：取样区域、亮度时间线、取样滤镜 ✅；`crates/render`（静态图层）待做 |
 | `ass.py` | 605 | `crates/studio`（阶段 2 由渲染器取代） |
 | `export.py` | 520 | `crates/studio`（FFmpeg 命令与任务） |
 
@@ -35,6 +35,7 @@
 
 ```bash
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/core_probe.py 3000    # 项目数据、自由排版、时间、唱片转速、歌词滚动
+SONGCUT_PY=../songcut-stream-clip python3 tests/parity/themes_probe.py 600  # 氢播放器、中心唱片、竖屏主题、背景对比度的规则
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/render_probe.py 6     # 字体名、字体列表、文字宽度、行高、省略号截断、换行
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/image_probe.py 80     # 图片解码、裁切、缩放、叠加、封面裁切（逐字节一致）
 ```
@@ -49,4 +50,6 @@ SONGCUT_PY=../songcut-stream-clip python3 tests/parity/image_probe.py 80     # �
 - 行高（`getmetrics`）按 FreeType：字体设了 USE_TYPO_METRICS 时用 OS/2 typo 值，向上 / 向下取整到整像素。
 - 字体名按 FreeType 的规则读取（Pillow 的 `getname()`），非 ASCII 字符变成 `?`，所以自带字体的名字以 `fonts.json` 为准。
 
-假设：Windows 上的 Pillow 也启用了 Raqm（官方 Windows 安装包自带）。
+假设：Windows 上的 Pillow 也启用了 Raqm（官方 Windows 安装包自带）。对照用 Pillow 12.3.0（开发 `存档1` 时的版本）；Pillow 13 改了缩放算法，CI 固定在 12.3.0。
+
+FreeType 用 `freetype-sys-nopng` 自带源码编译（`freetype-sys` 的打包在 Windows 上缺 zlib 头文件）；目前只用于 Pillow 内置字体的测量，静态图层的文字绘制也会用它，与 Pillow 的字形一致。

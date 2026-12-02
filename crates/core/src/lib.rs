@@ -9,6 +9,8 @@ pub mod layout;
 pub mod project;
 pub mod py;
 pub mod schema;
+pub mod text;
+pub mod themes;
 pub mod time;
 
 pub use color::{palette, Palette, Rgba};

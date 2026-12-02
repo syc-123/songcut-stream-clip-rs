@@ -362,7 +362,7 @@ fn freetype_name(face: &ttf_parser::Face, name_id: u16) -> Option<String> {
         _ => return None,
     };
     let codes: Vec<u16> = if utf16 {
-        record.name.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect()
+        record.name.as_chunks::<2>().0.iter().map(|pair| u16::from_be_bytes(*pair)).collect()
     } else {
         record.name.iter().map(|&byte| u16::from(byte)).collect()
     };

@@ -153,25 +153,21 @@ impl Font {
     }
 
     /// Pillow text_layout_fallback: hinted FreeType advances plus (oddly scaled) legacy kerning.
-    // FT_Pos is 32 bits on Windows and 64 bits elsewhere.
-    #[allow(clippy::useless_conversion)]
     fn basic_length(&self, text: &str) -> f64 {
         let total = crate::ft::with_face(self, |face| {
             let has_kerning = face.has_kerning();
             let mut advances: Vec<i64> = Vec::new();
             let mut last_index = 0;
             for char in text.chars() {
-                let index = face.get_char_index(char as usize).unwrap_or(0);
-                face.load_glyph(index, freetype::face::LoadFlag::DEFAULT).ok()?;
+                let index = face.char_index(char);
+                let metrics = face.load_glyph(index, 0)?;
                 if has_kerning && last_index != 0 && index != 0 {
-                    if let Ok(delta) = face.get_kerning(last_index, index, freetype::face::KerningMode::KerningDefault)
-                    {
-                        if let Some(previous) = advances.last_mut() {
-                            *previous += ((i64::from(delta.x) + 32) & -64) >> 6;
-                        }
+                    if let (Some(delta), Some(previous)) = (face.kerning(last_index, index), advances.last_mut()) {
+                        // Pillow adds whole pixels to a 26.6 advance here.
+                        *previous += ((delta + 32) & -64) >> 6;
                     }
                 }
-                advances.push(i64::from(face.glyph().metrics().horiAdvance));
+                advances.push(metrics.hori_advance);
                 last_index = index;
             }
             Some(advances.iter().sum::<i64>())
@@ -330,40 +326,9 @@ fn script_runs(text: &str) -> Vec<(std::ops::Range<usize>, Option<rustybuzz::Scr
     runs
 }
 
-/// common.py `fit_text`: shorten with "…" until it fits `width` pixels.
+/// common.py `fit_text` with a Pillow font.
 pub fn fit_text(text: &str, font: &Font, width: f64) -> String {
-    if font.length(text) <= width {
-        return text.to_string();
-    }
-    let mut chars: Vec<char> = text.chars().collect();
-    while !chars.is_empty() && font.length(&(chars.iter().collect::<String>() + "…")) > width {
-        chars.pop();
-    }
-    chars.into_iter().collect::<String>() + "…"
+    songcut_core::text::fit_text(text, |value| font.length(value), width)
 }
 
-/// hydrogen.py `wrap_text`: break into at most `max_lines` rows of `width` pixels; the last
-/// row is shortened with "…" when the text does not fit.
-pub fn wrap_text(value: &str, measure: impl Fn(&str) -> f64, width: f64, max_lines: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    let mut line = String::new();
-    for char in value.chars().filter(|&char| char != '\r') {
-        if char != '\n' && measure(&format!("{line}{char}")) <= width {
-            line.push(char);
-            continue;
-        }
-        if rows.len() + 1 == max_lines {
-            while !line.is_empty() && measure(&format!("{line}…")) > width {
-                line.pop();
-            }
-            rows.push(format!("{line}…"));
-            return rows;
-        }
-        rows.push(std::mem::take(&mut line));
-        if char != '\n' {
-            line.push(char);
-        }
-    }
-    rows.push(line);
-    rows
-}
+pub use songcut_core::text::wrap_text;

@@ -158,7 +158,7 @@ impl Image {
 
     pub fn filled(width: u32, height: u32, color: [u8; 4]) -> Image {
         let mut image = Image::new(width, height);
-        for pixel in image.data.chunks_exact_mut(4) {
+        for pixel in image.data.as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&color);
         }
         image
@@ -233,7 +233,7 @@ impl Image {
     /// Mode RGBA -> RGBa (Convert.c rgbA2rgba).
     fn premultiplied(&self) -> Image {
         let mut out = self.clone();
-        for pixel in out.data.chunks_exact_mut(4) {
+        for pixel in out.data.as_chunks_mut::<4>().0 {
             let alpha = u32::from(pixel[3]);
             for channel in &mut pixel[..3] {
                 let tmp = u32::from(*channel) * alpha + 128;
@@ -245,7 +245,7 @@ impl Image {
 
     /// Mode RGBa -> RGBA (Convert.c rgba2rgbA).
     fn unpremultiplied(mut self) -> Image {
-        for pixel in self.data.chunks_exact_mut(4) {
+        for pixel in self.data.as_chunks_mut::<4>().0 {
             let alpha = u32::from(pixel[3]);
             if alpha != 0 && alpha != 255 {
                 for channel in &mut pixel[..3] {
