@@ -6,6 +6,124 @@ use std::sync::Arc;
 use rustybuzz::ttf_parser::{self, GlyphId, Tag};
 
 use crate::fonts::{self, FaceRef};
+use crate::image::Gray;
+
+/// One laid-out glyph (Pillow GlyphInfo): glyph index and 26.6 pixel advance / offsets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlyphInfo {
+    pub index: u32,
+    pub x_advance: i64,
+    pub x_offset: i64,
+    pub y_offset: i64,
+}
+
+/// Pillow PIXEL(): 26.6 to whole pixels, rounded.
+fn pixel(value: i64) -> i64 {
+    ((value + 32) & -64) >> 6
+}
+
+/// The text box of laid-out glyphs (bounding_box_and_anchors, horizontal text):
+/// (width, height, x_offset, y_offset). `None` for an unknown anchor.
+fn bounding_box(face: &crate::ft::Face, glyphs: &[GlyphInfo], anchor: &str) -> Option<(i64, i64, i64, i64)> {
+    let (mut position, mut x_min, mut x_max, mut y_min, mut y_max) = (0i64, 0i64, 0i64, 0i64, 0i64);
+    for glyph in glyphs {
+        let px = pixel(position + glyph.x_offset);
+        let py = pixel(glyph.y_offset);
+        position += glyph.x_advance;
+        x_max = x_max.max(pixel(position));
+        let (bx_min, by_min, bx_max, by_max) = face.glyph_cbox(glyph.index, 0)?;
+        x_max = x_max.max(bx_max + px);
+        x_min = x_min.min(bx_min + px);
+        y_max = y_max.max(by_max + py);
+        y_min = y_min.min(by_min + py);
+    }
+    let anchor: Vec<char> = anchor.chars().collect();
+    if anchor.len() != 2 {
+        return None;
+    }
+    let (mut x_anchor, mut y_anchor) = (0, 0);
+    if !glyphs.is_empty() {
+        x_anchor = match anchor[0] {
+            'l' => 0,
+            'm' => pixel(position / 2),
+            'r' => pixel(position),
+            _ => return None,
+        };
+        let (ascender, descender) = face.ascender_descender();
+        y_anchor = match anchor[1] {
+            'a' => pixel(ascender),
+            't' => y_max,
+            'm' => pixel((ascender + descender) / 2),
+            's' => 0,
+            'b' => y_min,
+            'd' => pixel(descender),
+            _ => return None,
+        };
+    }
+    Some((x_max - x_min, y_max - y_min, -x_anchor + x_min, -(-y_anchor + y_max)))
+}
+
+/// font_render_impl for mode "L" without stroke.
+fn render_glyphs(
+    face: &crate::ft::Face,
+    glyphs: &[GlyphInfo],
+    anchor: &str,
+    start: (f64, f64),
+) -> Option<(Gray, (i32, i32))> {
+    let (width, height, x_offset, y_offset) = bounding_box(face, glyphs, anchor)?;
+    let (x_start, y_start) = (start.0 as f32, start.1 as f32);
+    let width = width + f64::from(x_start).ceil() as i64;
+    let height = height + f64::from(y_start).ceil() as i64;
+    let mut mask = Gray::new(width.max(0) as u32, height.max(0) as u32);
+    let offset = (x_offset as i32, y_offset as i32);
+    if glyphs.is_empty() || width <= 0 || height <= 0 {
+        return Some((mask, offset));
+    }
+    // x_min and y_max of the rendered bitmaps.
+    let (mut x, mut x_min, mut y_max) = (0i64, 0i64, 0i64);
+    for glyph in glyphs {
+        let px = pixel(x + glyph.x_offset);
+        let py = pixel(glyph.y_offset);
+        let bitmap = face.render_glyph(glyph.index, 0)?;
+        y_max = y_max.max(i64::from(bitmap.top) + py);
+        x_min = x_min.min(i64::from(bitmap.left) + px);
+        x += glyph.x_advance;
+    }
+    // Pen position at the text origin (C float arithmetic, rounded half away from zero).
+    let mut x = f64::from((-x_min as f32 + x_start) * 64.0).round() as i64;
+    let y = f64::from((-y_max as f32 - y_start) * 64.0).round() as i64;
+    let (mask_width, mask_height) = (mask.width as i64, mask.height as i64);
+    for glyph in glyphs {
+        let px = pixel(x + glyph.x_offset);
+        let py = pixel(y + glyph.y_offset);
+        let bitmap = face.render_glyph(glyph.index, 0)?;
+        let xx = px + i64::from(bitmap.left);
+        let mut yy = -(py + i64::from(bitmap.top));
+        let x0 = if xx < 0 { -xx } else { 0 };
+        let x1 = (bitmap.width as i64).min(mask_width - xx);
+        for row in 0..bitmap.rows {
+            if yy >= 0 && yy < mask_height {
+                for k in x0.max(0)..x1.max(0) {
+                    let source = u32::from(bitmap.pixels[row * bitmap.width + k as usize]);
+                    if source == 0 {
+                        continue;
+                    }
+                    let index = (yy * mask_width + xx + k) as usize;
+                    let target = u32::from(mask.data[index]);
+                    mask.data[index] = if target > 0 {
+                        let tmp = target * (255 - source) + 128;
+                        (source + (((tmp >> 8) + tmp) >> 8)).min(255) as u8
+                    } else {
+                        source as u8
+                    };
+                }
+            }
+            yy += 1;
+        }
+        x += glyph.x_advance;
+    }
+    Some((mask, offset))
+}
 
 /// A font face at a pixel size (Pillow `ImageFont.truetype(path, size, index)`).
 #[derive(Clone)]
@@ -90,14 +208,25 @@ impl Font {
         div_fix(self.size_26_6(), upem)
     }
 
-    /// Advance width of `text` in pixels (Pillow `getlength`, Raqm layout).
+    /// Advance width of `text` in pixels (Pillow `getlength`).
     pub fn length(&self, text: &str) -> f64 {
+        self.layout(text).iter().map(|glyph| glyph.x_advance).sum::<i64>() as f64 / 64.0
+    }
+
+    /// Glyphs with their 26.6 advances and offsets, like Pillow's `text_layout`.
+    pub fn layout(&self, text: &str) -> Vec<GlyphInfo> {
         if text.is_empty() {
-            return 0.0;
+            return Vec::new();
         }
         if self.basic_layout {
-            return self.basic_length(text);
+            self.basic_layout(text)
+        } else {
+            self.raqm_layout(text)
         }
+    }
+
+    /// Raqm + HarfBuzz (hb_ft without hinting) layout.
+    fn raqm_layout(&self, text: &str) -> Vec<GlyphInfo> {
         let face = self.face_ref();
         let upem = i64::from(face.units_per_em());
         let shaper = rustybuzz::Face::from_face(face.clone());
@@ -105,6 +234,7 @@ impl Font {
         // HarfBuzz hb_ft: the font scale is derived from FreeType's, positions use em_mult.
         let hb_scale = (ft_scale * upem + (1 << 15)) >> 16;
         let em_mult = (hb_scale << 16) / upem;
+        let em_scale = |value: i64| (value * em_mult + 32768) >> 16;
         // Fonts with only an old-style 'kern' table: HarfBuzz scales each pair's kerning before
         // splitting it between the two glyphs, so it is applied here from the table directly.
         let kern_tag = Tag::from_bytes(b"kern");
@@ -112,7 +242,7 @@ impl Font {
         let legacy_kern = face.tables().kern.filter(|_| !gpos_kern);
         let features: Vec<rustybuzz::Feature> =
             if legacy_kern.is_some() { vec![rustybuzz::Feature::new(kern_tag, 0, ..)] } else { Vec::new() };
-        let mut total: i64 = 0;
+        let mut glyphs = Vec::new();
         for (range, script) in script_runs(text) {
             let mut buffer = rustybuzz::UnicodeBuffer::new();
             buffer.push_str(&text[range.clone()]);
@@ -128,51 +258,83 @@ impl Font {
                     | rustybuzz::BufferFlags::REMOVE_DEFAULT_IGNORABLES,
             );
             let shaped = rustybuzz::shape(&shaper, &features, buffer);
+            let start = glyphs.len();
+            for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+                let glyph = GlyphId(info.glyph_id as u16);
+                let nominal = i64::from(face.glyph_hor_advance(glyph).unwrap_or(0));
+                // Advance: FreeType FT_Get_Advance (unhinted, 16.16) rounded to 26.6 by hb_ft;
+                // kerning and other GPOS adjustments: HarfBuzz scaled by em_mult.
+                let advance = (((nominal * ft_scale + 32) >> 6) + 512) >> 10;
+                glyphs.push(GlyphInfo {
+                    index: info.glyph_id,
+                    x_advance: advance + em_scale(i64::from(position.x_advance) - nominal),
+                    x_offset: em_scale(i64::from(position.x_offset)),
+                    y_offset: em_scale(i64::from(position.y_offset)),
+                });
+            }
             if let Some(kern) = legacy_kern {
-                for pair in shaped.glyph_infos().windows(2) {
-                    let (left, right) = (GlyphId(pair[0].glyph_id as u16), GlyphId(pair[1].glyph_id as u16));
+                for i in start + 1..glyphs.len() {
+                    let (left, right) = (GlyphId(glyphs[i - 1].index as u16), GlyphId(glyphs[i].index as u16));
                     for subtable in kern.subtables {
                         if subtable.horizontal && !subtable.variable && !subtable.has_cross_stream {
                             let value = i64::from(subtable.glyphs_kerning(left, right).unwrap_or(0));
-                            total += (value * em_mult + 32768) >> 16;
+                            if value == 0 {
+                                continue;
+                            }
+                            let kern = em_scale(value);
+                            let (first, second) = (kern >> 1, kern - (kern >> 1));
+                            glyphs[i - 1].x_advance += first;
+                            glyphs[i].x_advance += second;
+                            glyphs[i].x_offset += second;
                         }
                     }
                 }
             }
-            for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-                let glyph = GlyphId(info.glyph_id as u16);
-                let nominal = i64::from(face.glyph_hor_advance(glyph).unwrap_or(0));
-                // Advance: FreeType FT_Get_Advance (unhinted, 16.16) rounded to 26.6 by hb_ft.
-                let advance = (((nominal * ft_scale + 32) >> 6) + 512) >> 10;
-                // Kerning and other GPOS adjustments: HarfBuzz scaled by em_mult.
-                let adjust = i64::from(position.x_advance) - nominal;
-                total += advance + ((adjust * em_mult + 32768) >> 16);
-            }
         }
-        total as f64 / 64.0
+        glyphs
     }
 
     /// Pillow text_layout_fallback: hinted FreeType advances plus (oddly scaled) legacy kerning.
-    fn basic_length(&self, text: &str) -> f64 {
-        let total = crate::ft::with_face(self, |face| {
+    fn basic_layout(&self, text: &str) -> Vec<GlyphInfo> {
+        let glyphs = crate::ft::with_face(self, |face| {
             let has_kerning = face.has_kerning();
-            let mut advances: Vec<i64> = Vec::new();
+            let mut glyphs: Vec<GlyphInfo> = Vec::new();
             let mut last_index = 0;
             for char in text.chars() {
                 let index = face.char_index(char);
                 let metrics = face.load_glyph(index, 0)?;
                 if has_kerning && last_index != 0 && index != 0 {
-                    if let (Some(delta), Some(previous)) = (face.kerning(last_index, index), advances.last_mut()) {
+                    if let (Some(delta), Some(previous)) = (face.kerning(last_index, index), glyphs.last_mut()) {
                         // Pillow adds whole pixels to a 26.6 advance here.
-                        *previous += ((delta + 32) & -64) >> 6;
+                        previous.x_advance += ((delta + 32) & -64) >> 6;
                     }
                 }
-                advances.push(metrics.hori_advance);
+                glyphs.push(GlyphInfo { index, x_advance: metrics.hori_advance, x_offset: 0, y_offset: 0 });
                 last_index = index;
             }
-            Some(advances.iter().sum::<i64>())
+            Some(glyphs)
         });
-        total.flatten().unwrap_or(0) as f64 / 64.0
+        glyphs.flatten().unwrap_or_default()
+    }
+
+    /// Pillow `font.render(text, mode "L", anchor, start)`: the text's coverage mask and the
+    /// offset of its top-left corner from the anchor point.
+    pub fn render(&self, text: &str, anchor: &str, start: (f64, f64)) -> Option<(Gray, (i32, i32))> {
+        let glyphs = self.layout(text);
+        crate::ft::with_face(self, |face| render_glyphs(face, &glyphs, anchor, start)).flatten()
+    }
+
+    /// Render explicit glyphs (debugging and parity probes).
+    pub fn render_layout(&self, glyphs: &[GlyphInfo], anchor: &str) -> Option<(Gray, (i32, i32))> {
+        crate::ft::with_face(self, |face| render_glyphs(face, glyphs, anchor, (0.0, 0.0))).flatten()
+    }
+
+    /// Pillow `font.getbbox(text)` (mode "L", anchor "la"): (left, top, right, bottom).
+    pub fn bbox(&self, text: &str) -> Option<(i64, i64, i64, i64)> {
+        let glyphs = self.layout(text);
+        let (width, height, x_offset, y_offset) =
+            crate::ft::with_face(self, |face| bounding_box(face, &glyphs, "la")).flatten()?;
+        Some((x_offset, y_offset, x_offset + width, y_offset + height))
     }
 
     /// (ascent, descent) in whole pixels (Pillow `getmetrics`).

@@ -16,3 +16,8 @@ serde_json = "1"
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# FreeType 2.14.3 (the version Pillow 12 ships) instead of the crate's bundled 2.13.2, so
+# hinted glyphs come out like the Python studio's. See vendor/freetype-sys-nopng/VENDORED.md.
+[patch.crates-io]
+freetype-sys-nopng = { path = "vendor/freetype-sys-nopng" }

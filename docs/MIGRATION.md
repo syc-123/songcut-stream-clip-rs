@@ -39,6 +39,7 @@ SONGCUT_PY=../songcut-stream-clip python3 tests/parity/themes_probe.py 600  # �
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/render_probe.py 6     # 字体名、字体列表、文字宽度、行高、省略号截断、换行
 SONGCUT_PY=../songcut-stream-clip python3 tests/parity/image_probe.py 80     # 图片解码、裁切、缩放、叠加、封面裁切（逐字节一致）
 python3 tests/parity/draw_probe.py 800                                       # ImageDraw：矩形、圆角矩形、椭圆、扇形、弧、多边形、线（逐字节一致）
+python3 tests/parity/text_probe.py 400                                       # 文字绘制：字形、锚点、多行、半透明底色上的混合（逐字节一致）
 ```
 
 图片处理逐字节一致：缩放照搬 Pillow 的 Resample.c（定点系数、RGBA 先预乘再缩放），叠加照搬 AlphaComposite.c；画图照搬 Draw.c 和 ImageDraw.py（不抗锯齿，直接替换像素，与 Pillow 在 RGBA 图上的行为一致）；JPEG 用 libjpeg-turbo 系的解码器（mozjpeg，与 Pillow 相同的 IDCT 和色度上采样），PNG 等格式用 `image` crate。
@@ -53,4 +54,6 @@ python3 tests/parity/draw_probe.py 800                                       # I
 
 假设：Windows 上的 Pillow 也启用了 Raqm（官方 Windows 安装包自带）。对照用 Pillow 12.3.0（开发 `存档1` 时的版本）；Pillow 13 改了缩放算法，CI 固定在 12.3.0。
 
-FreeType 用 `freetype-sys-nopng` 自带源码编译（`freetype-sys` 的打包在 Windows 上缺 zlib 头文件）；目前只用于 Pillow 内置字体的测量，静态图层的文字绘制也会用它，与 Pillow 的字形一致。
+FreeType 用 `vendor/freetype-sys-nopng`（换成了 FreeType 2.14.3 源码，与 Pillow 12 自带的版本相同；`freetype-sys` 的打包在 Windows 上缺 zlib 头文件）。FreeType 版本不同时 hinting 后的字形会差 1 像素左右，所以固定版本。文字的栅格化、锚点、遮罩混合照搬 Pillow 的 `_imagingft.c` 和 Paste.c。
+
+已知差异：可变字体（文件名带 `[wght]`、`-VF` 之类）里依赖上下文替换（calt）的字，少数情况下与 Pillow 的字形不同；工作台自带的可变字体本来就不用于导出。

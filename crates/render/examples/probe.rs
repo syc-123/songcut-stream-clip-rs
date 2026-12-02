@@ -86,6 +86,23 @@ fn run_ops<C: Canvas>(canvas: &mut C, ops: &[Value], ink: impl Fn(&Value) -> Opt
                     draw.line(&points(&op["xy"]), fill, width, op["joint"].as_str() == Some("curve"))
                 }
             }
+            "fill_rect" => {
+                if let Some(fill) = ink(&op["fill"]) {
+                    draw.rectangle(quad(&op["xy"]), Some(fill), None, 1)
+                }
+            }
+            "text" => {
+                if let (Some(fill), Some(font)) = (ink(&op["fill"]), font_of(&op["font"])) {
+                    let xy = quad(&op["xy"]);
+                    draw.text(
+                        (xy[0], xy[1]),
+                        op["text"].as_str().unwrap_or(""),
+                        &font,
+                        fill,
+                        op["anchor"].as_str().unwrap_or("la"),
+                    )
+                }
+            }
             "point" => {
                 if let Some(fill) = ink(&op["fill"]) {
                     let xy = quad(&op["xy"]);
@@ -141,6 +158,24 @@ fn main() {
                     arg["width"].as_f64().unwrap_or(0.0),
                     arg["lines"].as_u64().unwrap_or(2) as usize
                 ))
+            }),
+            "render" => font_of(arg).and_then(|font| {
+                let start = (arg["start"][0].as_f64().unwrap_or(0.0), arg["start"][1].as_f64().unwrap_or(0.0));
+                font.render(arg["text"].as_str().unwrap_or(""), arg["anchor"].as_str().unwrap_or("la"), start)
+            }).map_or(json!(null), |(mask, offset)| {
+                use base64::Engine;
+                json!({"size": [mask.width, mask.height], "offset": [offset.0, offset.1], "data": base64::engine::general_purpose::STANDARD.encode(&mask.data)})
+            }),
+            "layout" => font_of(arg).map_or(json!(null), |font| {
+                json!(font.layout(arg["text"].as_str().unwrap_or("")).iter().map(|g| json!([g.index, g.x_advance, g.x_offset, g.y_offset])).collect::<Vec<_>>())
+            }),
+            "render_glyphs" => font_of(arg).and_then(|font| {
+                let glyphs: Vec<songcut_render::text::GlyphInfo> = arg["glyphs"].as_array().map_or_else(Vec::new, |items| items.iter().map(|g| songcut_render::text::GlyphInfo {
+                    index: g[0].as_u64().unwrap_or(0) as u32, x_advance: g[1].as_i64().unwrap_or(0), x_offset: g[2].as_i64().unwrap_or(0), y_offset: g[3].as_i64().unwrap_or(0) }).collect());
+                font.render_layout(&glyphs, arg["anchor"].as_str().unwrap_or("la"))
+            }).map_or(json!(null), |(mask, offset)| {
+                use base64::Engine;
+                json!({"size": [mask.width, mask.height], "offset": [offset.0, offset.1], "data": base64::engine::general_purpose::STANDARD.encode(&mask.data)})
             }),
             "decode_raw" => decode_image(arg["uri"].as_str().unwrap_or("")).map_or(json!(null), |image| {
                 use base64::Engine;

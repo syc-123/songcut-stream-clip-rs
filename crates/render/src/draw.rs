@@ -8,6 +8,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::image::{Gray, Image};
+use crate::text::Font;
 
 /// Something Pillow can draw on: RGBA images take `[u8; 4]` ink, greyscale images `u8`.
 pub trait Canvas {
@@ -17,6 +18,14 @@ pub trait Canvas {
     fn size(&self) -> (i32, i32);
     /// Set one pixel (inside the image).
     fn put(&mut self, x: i32, y: i32, ink: Self::Ink);
+    /// Paste.c fill_mask_L: blend `ink` through a coverage mask (one pixel of each).
+    fn blend(&mut self, x: i32, y: i32, coverage: u8, ink: Self::Ink);
+}
+
+/// Pillow BLEND(mask, in1, in2) = DIV255(in1 * (255 - mask) + in2 * mask).
+fn blend_channel(mask: u32, background: u32, ink: u32) -> u8 {
+    let tmp = background * (255 - mask) + ink * mask + 128;
+    (((tmp >> 8) + tmp) >> 8) as u8
 }
 
 impl Canvas for Image {
@@ -29,6 +38,19 @@ impl Canvas for Image {
         let index = (y as usize * self.width as usize + x as usize) * 4;
         self.data[index..index + 4].copy_from_slice(&ink);
     }
+    fn blend(&mut self, x: i32, y: i32, coverage: u8, ink: [u8; 4]) {
+        let index = (y as usize * self.width as usize + x as usize) * 4;
+        let pixel = &mut self.data[index..index + 4];
+        for channel in 0..4 {
+            let mut mask = u32::from(coverage);
+            // A clear pixel takes the ink colour whole (integer division in Pillow: the factor
+            // is 0 only when the pixel's alpha is 0). Alpha itself blends normally.
+            if channel != 3 && mask != 0 && pixel[3] == 0 {
+                mask = 255;
+            }
+            pixel[channel] = blend_channel(mask, u32::from(pixel[channel]), u32::from(ink[channel]));
+        }
+    }
 }
 
 impl Canvas for Gray {
@@ -39,6 +61,10 @@ impl Canvas for Gray {
     }
     fn put(&mut self, x: i32, y: i32, ink: u8) {
         self.data[y as usize * self.width as usize + x as usize] = ink;
+    }
+    fn blend(&mut self, x: i32, y: i32, coverage: u8, ink: u8) {
+        let index = y as usize * self.width as usize + x as usize;
+        self.data[index] = blend_channel(u32::from(coverage), u32::from(self.data[index]), u32::from(ink));
     }
 }
 
@@ -892,6 +918,68 @@ impl<'a, C: Canvas> Draw<'a, C> {
                     [coord_at_angle(point_i, angles[0] + turn), point_i, coord_at_angle(point_i, angles[1] + turn)];
                 self.line(&gap, ink, 3, false);
             }
+        }
+    }
+
+    /// ImagingFill2 with an "L" mask: blend `ink` through `mask` placed at (x, y).
+    pub fn bitmap(&mut self, x: i32, y: i32, mask: &Gray, ink: C::Ink) {
+        let (width, height) = self.canvas.size();
+        for row in 0..mask.height as i32 {
+            let target_y = y + row;
+            if target_y < 0 || target_y >= height {
+                continue;
+            }
+            for column in 0..mask.width as i32 {
+                let target_x = x + column;
+                if target_x < 0 || target_x >= width {
+                    continue;
+                }
+                self.canvas.blend(target_x, target_y, mask.pixel(column as u32, row as u32), ink);
+            }
+        }
+    }
+
+    /// `draw.text(xy, text, fill, font, anchor)` with Pillow's default spacing (4) and left
+    /// alignment. Multi-line text with a top / bottom anchor is refused, like Pillow.
+    pub fn text(&mut self, xy: (f64, f64), text: &str, font: &Font, ink: C::Ink, anchor: &str) {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let anchor_chars: Vec<char> = anchor.chars().collect();
+        if anchor_chars.len() != 2 {
+            return;
+        }
+        let mut parts: Vec<(f64, f64, &str)> = Vec::new();
+        if lines.len() == 1 {
+            parts.push((xy.0, xy.1, lines[0]));
+        } else {
+            if matches!(anchor_chars[1], 't' | 'b') {
+                return; // Pillow: "anchor not supported for multiline text"
+            }
+            let Some((_, _, _, bottom)) = font.bbox("A") else { return };
+            let spacing = bottom as f64 + 4.0;
+            let widths: Vec<f64> = lines.iter().map(|line| font.length(line)).collect();
+            let max_width = widths.iter().copied().fold(0.0, f64::max);
+            let mut top = xy.1;
+            if anchor_chars[1] == 'm' {
+                top -= (lines.len() - 1) as f64 * spacing / 2.0;
+            } else if anchor_chars[1] == 'd' {
+                top -= (lines.len() - 1) as f64 * spacing;
+            }
+            for (line, width) in lines.iter().zip(&widths) {
+                let difference = max_width - width;
+                let mut left = xy.0;
+                if anchor_chars[0] == 'm' {
+                    left -= difference / 2.0;
+                } else if anchor_chars[0] == 'r' {
+                    left -= difference;
+                }
+                parts.push((left, top, line));
+                top += spacing;
+            }
+        }
+        for (x, y, line) in parts {
+            let start = (x.fract(), y.fract());
+            let Some((mask, offset)) = font.render(line, anchor, start) else { continue };
+            self.bitmap(x.trunc() as i32 + offset.0, y.trunc() as i32 + offset.1, &mask, ink);
         }
     }
 
