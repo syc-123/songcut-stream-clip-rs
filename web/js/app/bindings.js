@@ -12,12 +12,10 @@ import {
 } from "./ui.js";
 import { updateTransport, onTimeChange, cancelVideoFrameDraw, onMediaPlay, onMediaPause, setCurrentTime } from "./transport.js";
 import { vinylBackground } from "./backgrounds.js";
-import { portraitCoverFrame } from "./render-portrait.js";
+import { pictureFrame } from "./wasm-preview.js";
 
 const layout = window.SongcutLayout;
 const vinylTheme = window.SongcutVinylTheme;
-const hydrogenTheme = window.SongcutHydrogenTheme;
-const centerRecord = window.SongcutCenterRecord;
 
 function edited() {
   saveDraft();
@@ -122,19 +120,9 @@ function bindMedia() {
   });
 }
 
-/** Square / circle that the cover or video occupies for the current theme. */
+/** Square / circle that the cover or video occupies (from the renderer's build). */
 function activeFrame() {
-  switch (state.project.theme) {
-    case "flow-player": {
-      const b = layout.box(state.project, "cover");
-      return { x: b.x, y: b.y, width: b.width, height: b.height, size: Math.max(b.width, b.height) };
-    }
-    case "center-record": return centerRecord.LABEL;
-    case "immersive-lyrics":
-    case "turntable-player": return portraitCoverFrame(state.project.theme);
-    case "vinyl-player": return vinylTheme.LABEL;
-    default: return hydrogenTheme.ART;
-  }
+  return pictureFrame();
 }
 
 function canAdjustPicture() {
@@ -189,6 +177,7 @@ function bindPictureFraming() {
   const insideCover = point => {
     if (state.layoutUi?.editing() || !layout.transform(project(), "cover").visible) return false;
     const frame = activeFrame();
+    if (!frame) return false;
     if (isRecord()) return Math.hypot(point.x - frame.cx, point.y - frame.cy) <= frame.radius;
     return point.x >= frame.x && point.x <= frame.x + (frame.width ?? frame.size) &&
       point.y >= frame.y && point.y <= frame.y + (frame.height ?? frame.size);

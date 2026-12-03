@@ -16,10 +16,10 @@ use serde_json::{json, Value};
 use songcut_core::themes::{contrast, portrait};
 use songcut_core::{canvas_size, py, theme_of};
 use songcut_render::compose::Frame;
-use songcut_render::fonts;
 use songcut_render::layers::ambient_blur;
 use songcut_render::plan::{Backdrop, Build, Inputs, Plan, Scratch};
 use songcut_render::scene::{self, Scene, SceneOptions};
+use songcut_render::{ass, fonts};
 
 /// Preview frames per second for the plan (only matters for the 5-per-second contrast index).
 const FPS: u32 = 30;
@@ -98,6 +98,11 @@ pub struct Preview {
     pub plan: Plan,
     pub needs: Vec<Need>,
     pub inputs: Inputs,
+    project: Value,
+    duration: f64,
+    /// The lyrics' tone when their colours follow the background (flow / vinyl with a
+    /// dynamic background), else `None`.
+    lyrics_tone: Option<f64>,
     immersive_field: bool,
     scratch: Scratch,
     rgba: Vec<u8>,
@@ -198,10 +203,47 @@ impl Preview {
             plan,
             needs,
             inputs: Inputs::default(),
+            project: project.clone(),
+            duration: options.duration,
+            lyrics_tone: adaptive_theme.then_some(tone),
             immersive_field,
             scratch: Scratch::default(),
             rgba: vec![0; width * height * 4],
         }
+    }
+
+    /// The live brightness tones of the contrast-adaptive elements (`{"info": 0.3, ...}`,
+    /// 0 = light text, 1 = dark), sampled by the page from the playing background.
+    pub fn set_contrast(&mut self, tones: &Value) {
+        let Some(tones) = tones.as_object() else { return };
+        for (group, tone) in tones {
+            let Some(tone) = py::float(tone).filter(|t| t.is_finite()).map(|t| t.clamp(0.0, 1.0)) else { continue };
+            if group == "lyrics" {
+                // Re-colour the lyrics only when the colour visibly changes.
+                if self.lyrics_tone.is_some_and(|current| (current - tone).abs() >= 1.0 / 255.0) {
+                    let samples = vec![tone; (self.duration * 5.0).ceil() as usize + 2];
+                    let text = ass::ass_text(&self.project, self.duration, ass::Only::Lyrics, Some(&samples));
+                    self.plan.set_lyrics(&text);
+                    self.lyrics_tone = Some(tone);
+                }
+            } else {
+                self.plan.set_tone(group, tone);
+            }
+        }
+    }
+
+    /// Where the picture sits (for dragging / zooming it in the page): the cover's box in
+    /// canvas pixels before the free layout moves it; round covers also give centre and radius.
+    pub fn frame_json(&self) -> Value {
+        let layout = songcut_core::normalize_layout(&self.project);
+        let ((x, y, width, height), radius) = scene::cover_box(theme_of(&self.project), &layout);
+        let mut frame = json!({"x": x, "y": y, "width": width, "height": height, "size": width.max(height)});
+        if radius < 0 {
+            frame["cx"] = json!(x as f64 + width as f64 / 2.0);
+            frame["cy"] = json!(y as f64 + height as f64 / 2.0);
+            frame["radius"] = json!(width as f64 / 2.0);
+        }
+        frame
     }
 
     pub fn needs_json(&self) -> Value {
@@ -348,7 +390,8 @@ pub extern "C" fn fonts_missing() -> u32 {
 }
 
 /// Build the preview for a project and options (both JSON). OUT holds (returned length)
-/// `{"width", "height", "needs"}`: the canvas size and the inputs the page must supply.
+/// `{"width", "height", "needs", "frame"}`: the canvas size, the inputs the page must supply
+/// and the picture's frame (see [`Preview::frame_json`]).
 ///
 /// # Safety
 /// JSON byte buffers from `alloc`.
@@ -364,7 +407,7 @@ pub unsafe extern "C" fn preview_build(
     let preview = Preview::new(&project, &options);
     let len = set_out(
         serde_json::to_vec(&json!({"width": preview.plan.width, "height": preview.plan.height,
-            "needs": preview.needs_json()}))
+            "needs": preview.needs_json(), "frame": preview.frame_json()}))
         .unwrap_or_default(),
     );
     PREVIEW.with(|cell| *cell.borrow_mut() = Some(preview));
@@ -382,6 +425,20 @@ pub unsafe extern "C" fn preview_set_input(id: u32, rgba: *const u8, width: usiz
     PREVIEW.with(|cell| {
         if let Some(preview) = cell.borrow_mut().as_mut() {
             preview.set_input(role, pixels, width, height);
+        }
+    });
+}
+
+/// The live contrast tones (JSON object, see [`Preview::set_contrast`]).
+///
+/// # Safety
+/// JSON bytes from `alloc`.
+#[no_mangle]
+pub unsafe extern "C" fn preview_set_contrast(tones: *const u8, len: usize) {
+    let tones = json_arg(tones, len);
+    PREVIEW.with(|cell| {
+        if let Some(preview) = cell.borrow_mut().as_mut() {
+            preview.set_contrast(&tones);
         }
     });
 }
@@ -414,6 +471,30 @@ mod tests {
         assert_eq!(roles, vec![Role::Ambient, Role::Cover]);
         let immersive = Preview::new(&project("immersive-lyrics"), &video);
         assert!(immersive.needs.iter().any(|need| need.role == Role::Backdrop));
+    }
+
+    #[test]
+    fn contrast_follows_the_page() {
+        let options = Options { duration: 2.0, background_video: true, ..Default::default() };
+        let mut preview = Preview::new(&project("vinyl-player"), &options);
+        assert!(!preview.plan.adaptive.is_empty());
+        let light = preview.render(0.5).to_vec();
+        preview.set_contrast(&json!({"info": 1.0, "lyrics": 1.0}));
+        let dark = preview.render(0.5).to_vec();
+        // Title (info) and lyrics turn dark.
+        let luma = |frame: &[u8], x0: usize, y0: usize, x1: usize, y1: usize| -> u64 {
+            let mut sum = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    sum += u64::from(frame[(y * 1920 + x) * 4]);
+                }
+            }
+            sum
+        };
+        assert!(luma(&dark, 1040, 110, 1740, 275) < luma(&light, 1040, 110, 1740, 275));
+        assert!(luma(&dark, 1030, 296, 1760, 816) < luma(&light, 1030, 296, 1760, 816));
+        let frame = preview.frame_json();
+        assert_eq!((frame["cx"].as_f64(), frame["radius"].as_f64()), (Some(550.0), Some(150.0)));
     }
 
     #[test]

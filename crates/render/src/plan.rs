@@ -76,6 +76,10 @@ pub struct Plan {
     pub build: Build,
     /// Scaled-up colour fields, by the small field's hash (shared by the workers).
     pub fields: Mutex<Vec<(u64, Arc<Frame>)>>,
+    /// The contrast-adaptive steps (step index, element key), for [`Plan::set_tone`].
+    pub adaptive: Vec<(usize, String)>,
+    /// The lyrics' subtitles step, for [`Plan::set_lyrics`].
+    pub lyrics: Option<usize>,
 }
 
 /// Frames in a `duration`-second export at `fps` (trim keeps frames with pts < duration).
@@ -119,6 +123,8 @@ impl Plan {
             })
         };
         let mut steps = Vec::new();
+        let mut adaptive = Vec::new();
+        let mut lyrics = None;
         for (key, transform) in &layout.items {
             if !transform.visible {
                 continue;
@@ -152,6 +158,9 @@ impl Plan {
                 });
             }
             if let Some(batch) = scene.batches.iter().find(|batch| batch.key == key) {
+                if batch.adaptive {
+                    adaptive.push((steps.len(), key.to_string()));
+                }
                 steps.push(Step::Layer {
                     image: batch.image.clone(),
                     x: i64::from(batch.offset.0),
@@ -203,6 +212,12 @@ impl Plan {
                 let spec = layout.spec(key);
                 let (bx, by) = (spec["x"].as_f64().unwrap_or(0.0), spec["y"].as_f64().unwrap_or(0.0));
                 let scale = transform.scale;
+                if scene.adaptive_groups.iter().any(|g| g == key) {
+                    adaptive.push((steps.len(), key.to_string()));
+                }
+                if key == "lyrics" {
+                    lyrics = Some(steps.len());
+                }
                 steps.push(Step::Subtitles {
                     script: Script::parse(text),
                     size: (
@@ -225,6 +240,29 @@ impl Plan {
             deep,
             build: Build::Direct,
             fields: Mutex::new(Vec::new()),
+            adaptive,
+            lyrics,
+        }
+    }
+
+    /// Hold a contrast-adaptive element at one brightness tone (0 = light text, 1 = dark),
+    /// whatever its timeline said: the live preview follows the background as it plays.
+    pub fn set_tone(&mut self, group: &str, tone: f64) {
+        let value = (tone.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8;
+        for (index, key) in &self.adaptive {
+            if key != group {
+                continue;
+            }
+            if let Some(Step::Layer { adaptive, .. } | Step::Subtitles { adaptive, .. }) = self.steps.get_mut(*index) {
+                *adaptive = Some(vec![value]);
+            }
+        }
+    }
+
+    /// Swap the lyrics' subtitles (the live preview re-colours them for the background).
+    pub fn set_lyrics(&mut self, text: &str) {
+        if let Some(Step::Subtitles { script, .. }) = self.lyrics.and_then(|index| self.steps.get_mut(index)) {
+            *script = Script::parse(text);
         }
     }
 }

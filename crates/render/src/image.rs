@@ -344,20 +344,28 @@ impl Image {
     /// Pillow `Image.alpha_composite(im, dest)`: draw `top` over this image at (x, y);
     /// destinations off the image are clipped.
     pub fn alpha_composite(&mut self, top: &Image, x: i64, y: i64) {
-        for row in 0..top.height as i64 {
-            let target_y = row + y;
-            if target_y < 0 || target_y >= i64::from(self.height) {
-                continue;
-            }
-            for column in 0..top.width as i64 {
-                let target_x = column + x;
-                if target_x < 0 || target_x >= i64::from(self.width) {
-                    continue;
+        let (width, height) = (i64::from(self.width), i64::from(self.height));
+        let (columns, rows) = (i64::from(top.width), i64::from(top.height));
+        let (first_column, last_column) = ((-x).max(0), (width - x).min(columns));
+        let (first_row, last_row) = ((-y).max(0), (height - y).min(rows));
+        if first_column >= last_column || first_row >= last_row {
+            return;
+        }
+        let span = (last_column - first_column) as usize * 4;
+        for row in first_row..last_row {
+            let from = (row * columns + first_column) as usize * 4;
+            let to = ((row + y) * width + first_column + x) as usize * 4;
+            let source = &top.data[from..from + span];
+            let target = &mut self.data[to..to + span];
+            for (destination, pixel) in target.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
+                // A transparent source pixel leaves the destination as it is.
+                if pixel[3] != 0 {
+                    let out = composite_pixel(
+                        [destination[0], destination[1], destination[2], destination[3]],
+                        [pixel[0], pixel[1], pixel[2], pixel[3]],
+                    );
+                    destination.copy_from_slice(&out);
                 }
-                let source = top.pixel(column as u32, row as u32);
-                let index = (target_y as usize * self.width as usize + target_x as usize) * 4;
-                let destination: [u8; 4] = self.data[index..index + 4].try_into().unwrap_or([0; 4]);
-                self.data[index..index + 4].copy_from_slice(&composite_pixel(destination, source));
             }
         }
     }

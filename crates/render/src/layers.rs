@@ -142,6 +142,15 @@ pub fn area_cover(artwork: &Image, width: f64, height: f64, radius: f64) -> Imag
 
 /// layers.transform_layer: move / scale the painted ink of a layer by the free layout.
 pub fn transform_layer(layer: &Image, bounds: (f64, f64), transform: &songcut_core::Transform) -> Image {
+    if transform.visible && transform.x == 0.0 && transform.y == 0.0 && transform.scale == 1.0 {
+        // Compositing onto a transparent canvas copies every visible pixel exactly; pixels
+        // with zero alpha come out all zero.
+        let mut result = layer.clone();
+        for pixel in result.data.chunks_exact_mut(4).filter(|pixel| pixel[3] == 0) {
+            pixel.fill(0);
+        }
+        return result;
+    }
     let mut result = Image::new(layer.width, layer.height);
     if !transform.visible {
         return result;
@@ -168,6 +177,19 @@ fn composite_clipped(target: &mut Image, top: &Image, x: i64, y: i64) {
 /// layers.clip_to_box: keep only the pixels inside an element's area.
 pub fn clip_to_box(image: &Image, area: (f64, f64, f64, f64)) -> Image {
     let [x, y, w, h] = [area.0, area.1, area.2, area.3].map(round);
+    if w >= 1.0 && h >= 1.0 {
+        // A full-strength rectangular mask copies the pixels inside and clears the rest.
+        let (width, height) = (i64::from(image.width), i64::from(image.height));
+        let (x0, x1) = ((x as i64).clamp(0, width), ((x + w) as i64).clamp(0, width));
+        let (y0, y1) = ((y as i64).clamp(0, height), ((y + h) as i64).clamp(0, height));
+        let mut clipped = Image::new(image.width, image.height);
+        let stride = image.width as usize * 4;
+        for row in y0 as usize..y1 as usize {
+            let span = row * stride + x0 as usize * 4..row * stride + x1 as usize * 4;
+            clipped.data[span.clone()].copy_from_slice(&image.data[span]);
+        }
+        return clipped;
+    }
     let mut mask = Gray::new(image.width, image.height);
     Draw::new(&mut mask).rectangle([x, y, x + w - 1.0, y + h - 1.0], Some(255), None, 1);
     let mut clipped = Image::new(image.width, image.height);
@@ -409,6 +431,45 @@ pub fn portrait_background(theme: &str, project: &Value, use_video: bool) -> Ima
 
 // ---------------------------------------------------------------- the renderer ----
 
+thread_local! {
+    /// The last project's artwork and background: the preview rebuilds after every edit, and
+    /// most edits (texts, lyrics, the free layout) leave both unchanged.
+    static STILLS: std::cell::RefCell<Option<(u64, Image, Image)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the artwork and the background depend on: the project without its texts, lyrics and
+/// layout (none of which they read), and the video switch.
+fn still_key(project: &Value, use_video: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    const UNUSED: [&str; 10] =
+        ["title", "artist", "album", "footer", "tags", "description", "lyrics", "layouts", "lyricDisplay", "cover"];
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (use_video, crate::fonts::generation()).hash(&mut hasher);
+    if let Value::Object(map) = project {
+        for (key, value) in map.iter().filter(|(key, _)| !UNUSED.contains(&key.as_str())) {
+            key.hash(&mut hasher);
+            value.to_string().hash(&mut hasher);
+        }
+    } else {
+        project.to_string().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// A shadow whose shape never changes (fixed theme geometry), blurred once per thread.
+fn fixed_shadow(name: &'static str, make: impl FnOnce() -> Image) -> std::rc::Rc<Image> {
+    thread_local! {
+        static SHADOWS: std::cell::RefCell<Vec<(&'static str, std::rc::Rc<Image>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if let Some(found) = SHADOWS.with(|cell| cell.borrow().iter().find(|(n, _)| *n == name).map(|(_, s)| s.clone())) {
+        return found;
+    }
+    let shadow = std::rc::Rc::new(make());
+    SHADOWS.with(|cell| cell.borrow_mut().push((name, shadow.clone())));
+    shadow
+}
+
 /// Paints the still layers of one project (layers.LayoutRenderer).
 pub struct LayoutRenderer<'a> {
     pub project: &'a Value,
@@ -425,17 +486,28 @@ impl<'a> LayoutRenderer<'a> {
     pub fn new(project: &'a Value, use_video: bool) -> LayoutRenderer<'a> {
         let theme = theme_of(project);
         let layout = songcut_core::normalize_layout(project);
+        let key = still_key(project, use_video);
+        let cached = STILLS
+            .with(|cell| cell.borrow().as_ref().filter(|(k, _, _)| *k == key).map(|(_, a, b)| (a.clone(), b.clone())));
         let mut renderer = LayoutRenderer {
             project,
             theme,
             layout,
             colors: palette(theme),
-            artwork: project_artwork(project, theme),
+            artwork: Image::new(1, 1),
             size: canvas_size(theme),
             use_video,
             background: Image::new(1, 1),
         };
-        renderer.background = renderer.make_background();
+        if let Some((artwork, background)) = cached {
+            renderer.artwork = artwork;
+            renderer.background = background;
+        } else {
+            renderer.artwork = project_artwork(project, theme);
+            renderer.background = renderer.make_background();
+            let entry = (key, renderer.artwork.clone(), renderer.background.clone());
+            STILLS.with(|cell| *cell.borrow_mut() = Some(entry));
+        }
         renderer
     }
 
@@ -656,14 +728,17 @@ impl<'a> LayoutRenderer<'a> {
     fn vinyl_cover(&self, seconds: f64) -> Image {
         let mut image = self.canvas();
         let (cx, cy) = (550.0, 510.0);
-        let mut shadow = self.canvas();
-        Draw::new(&mut shadow).ellipse(
-            [cx - 256.0, cy + 18.0 - 256.0, cx + 256.0, cy + 18.0 + 256.0],
-            Some([0, 0, 0, 122]),
-            None,
-            1,
-        );
-        image.alpha_composite(&shadow.gaussian_blur(21.0), 0, 0);
+        let shadow = fixed_shadow("vinyl-cover", || {
+            let mut shadow = self.canvas();
+            Draw::new(&mut shadow).ellipse(
+                [cx - 256.0, cy + 18.0 - 256.0, cx + 256.0, cy + 18.0 + 256.0],
+                Some([0, 0, 0, 122]),
+                None,
+                1,
+            );
+            shadow.gaussian_blur(21.0)
+        });
+        image.alpha_composite(&shadow, 0, 0);
         Draw::new(&mut image).ellipse([cx - 256.0, cy - 256.0, cx + 256.0, cy + 256.0], Some(hex("#0d111a")), None, 1);
         image.alpha_composite(vinyl_disc(), (cx - 247.0) as i64, (cy - 247.0) as i64);
         let mut art = self.artwork.resize(300, 300, Filter::Lanczos, None);
@@ -681,10 +756,13 @@ impl<'a> LayoutRenderer<'a> {
     fn vinyl_arm(&self) -> Image {
         let mut image = self.canvas();
         let points = [(448.0, 185.0), (610.0, 300.0), (735.0, 327.0)];
-        let mut shadow = self.canvas();
-        let shifted: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (x, y + 4.0)).collect();
-        Draw::new(&mut shadow).line(&shifted, [0, 0, 0, 140], 17, true);
-        image.alpha_composite(&shadow.gaussian_blur(4.0), 0, 0);
+        let shadow = fixed_shadow("vinyl-arm", || {
+            let mut shadow = self.canvas();
+            let shifted: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (x, y + 4.0)).collect();
+            Draw::new(&mut shadow).line(&shifted, [0, 0, 0, 140], 17, true);
+            shadow.gaussian_blur(4.0)
+        });
+        image.alpha_composite(&shadow, 0, 0);
         let mut draw = Draw::new(&mut image);
         draw.line(&points, hex("#e7e9ed"), 17, true);
         let (x, y) = points[2];
@@ -1152,15 +1230,18 @@ impl<'a> LayoutRenderer<'a> {
     fn turntable_deck(&self, image: &mut Image) {
         let (dx, dy, dw, dh, dr) = geometry::turntable::DECK;
         let [dx, dy, dw, dh, dr] = [dx, dy, dw, dh, dr].map(|v| v as f64);
-        let mut shadow = self.canvas();
-        Draw::new(&mut shadow).rounded_rectangle(
-            [dx, dy + 18.0, dx + dw, dy + 18.0 + dh],
-            dr,
-            Some([0, 0, 0, 46]),
-            None,
-            1,
-        );
-        image.alpha_composite(&shadow.gaussian_blur(20.0), 0, 0);
+        let shadow = fixed_shadow("turntable-deck", || {
+            let mut shadow = self.canvas();
+            Draw::new(&mut shadow).rounded_rectangle(
+                [dx, dy + 18.0, dx + dw, dy + 18.0 + dh],
+                dr,
+                Some([0, 0, 0, 46]),
+                None,
+                1,
+            );
+            shadow.gaussian_blur(20.0)
+        });
+        image.alpha_composite(&shadow, 0, 0);
         let mut deck = diagonal_gradient(dw as u32, dh as u32, [220.0, 221.0, 223.0], [185.0, 187.0, 190.0]);
         let mut mask = Gray::new(dw as u32, dh as u32);
         Draw::new(&mut mask).rounded_rectangle([0.0, 0.0, dw - 1.0, dh - 1.0], dr, Some(255), None, 1);
@@ -1207,10 +1288,13 @@ impl<'a> LayoutRenderer<'a> {
             1,
         );
         let points = [(pivot_x, pivot_y), (pivot_x, elbow_y), (head_x, head_y)];
-        let mut shadow = self.canvas();
-        let shifted: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (x, y + 6.0)).collect();
-        Draw::new(&mut shadow).line(&shifted, [0, 0, 0, 77], 16, true);
-        image.alpha_composite(&shadow.gaussian_blur(5.0), 0, 0);
+        let shadow = fixed_shadow("turntable-arm", || {
+            let mut shadow = self.canvas();
+            let shifted: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (x, y + 6.0)).collect();
+            Draw::new(&mut shadow).line(&shifted, [0, 0, 0, 77], 16, true);
+            shadow.gaussian_blur(5.0)
+        });
+        image.alpha_composite(&shadow, 0, 0);
         {
             let mut draw = Draw::new(image);
             draw.line(&points, hex("#a9abae"), 16, true);
@@ -1246,6 +1330,46 @@ mod tests {
     use super::*;
     use base64::Engine;
     use serde_json::json;
+
+    #[test]
+    fn unmoved_layers_match_the_composite() {
+        let mut layer = Image::new(50, 40);
+        for (i, byte) in layer.data.iter_mut().enumerate() {
+            *byte = (i * 53 % 256) as u8;
+        }
+        let layout = songcut_core::normalize_layout(&json!({"theme": "flow-player"}));
+        let transform = layout.get("info").cloned().expect("info");
+        assert_eq!((transform.x, transform.y, transform.scale, transform.visible), (0.0, 0.0, 1.0, true));
+        let mut expected = Image::new(50, 40);
+        if let Some((left, top, right, bottom)) = layer.alpha_bbox() {
+            let ink = layer.crop(f64::from(left), f64::from(top), f64::from(right), f64::from(bottom));
+            expected.alpha_composite(&ink, i64::from(left), i64::from(top));
+        }
+        assert!(transform_layer(&layer, (3.0, 4.0), &transform).data == expected.data);
+    }
+
+    #[test]
+    fn clip_to_box_matches_the_masked_paste() {
+        let mut image = Image::new(64, 48);
+        for (i, byte) in image.data.iter_mut().enumerate() {
+            *byte = (i * 37 % 251) as u8;
+        }
+        for area in [
+            (10.0, 5.0, 20.0, 30.0),
+            (-8.0, -3.0, 30.0, 20.0),
+            (50.0, 40.0, 40.0, 40.0),
+            (3.4, 2.6, 7.5, 1.0),
+            (70.0, 10.0, 5.0, 5.0),
+            (0.0, 0.0, 64.0, 48.0),
+        ] {
+            let [x, y, w, h] = [area.0, area.1, area.2, area.3].map(round);
+            let mut mask = Gray::new(64, 48);
+            Draw::new(&mut mask).rectangle([x, y, x + w - 1.0, y + h - 1.0], Some(255), None, 1);
+            let mut masked = Image::new(64, 48);
+            masked.paste(&image, 0, 0, Some(&mask));
+            assert!(clip_to_box(&image, area).data == masked.data, "{area:?}");
+        }
+    }
 
     fn data_uri(image: &Image) -> String {
         format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(image.encode_png()))

@@ -9,7 +9,7 @@
 | 0 | Rust 工程、网页、本地服务（状态、字体、GIF 转换、关闭）、启动器、CI 构建 Windows exe | CI 通过；exe 能打开网页、接管 Python 版 | ✅ 完成 |
 | 1 | 移植 Python 后台：项目数据和校验、系统字体、静态图层（Rust 渲染器）、ASS 字幕、FFmpeg 导出、对比度取样、嵌入封面 | 同一项目导出的视频与 `存档1` 逐帧一致或在容差内；Python 版的界面测试和预览/导出对比测试改为对 Rust 服务运行并通过 | ✅ 完成（MP4 逐字节一致；Linux 和 Windows 的 CI 都运行） |
 | 2 | Rust 自己合成每一帧（歌词、逐字填充、滚动、模糊、进度条），多核并行；FFmpeg 只解码、编码 | 与阶段 1 结果在容差内一致；导出明显更快 | 全部导出已切换（含 10 位沉浸歌词），2 核上快 1.8–4.6 倍 |
-| 3 | 渲染器编译成 WebAssembly 替换网页里的画布绘制 | 预览与导出同源；删除重复的 JS / Python 几何代码 | |
+| 3 | 渲染器编译成 WebAssembly 替换网页里的画布绘制 | 预览与导出同源；删除重复的 JS / Python 几何代码 | ✅ 预览由 `songcut_wasm.wasm` 绘制，各主题的 JS 绘制和几何代码已删除（视频封面编辑器除外，见下） |
 
 ## 阶段 1 对照表
 
@@ -42,6 +42,22 @@
 - FFmpeg 9 合成阶段 1 的 ASS 图层（alphamerge / unpremultiply / overlay）的方式和 FFmpeg 6 不同，半透明的歌词更细更淡。所以 Windows 的 CI 上阶段 1 / 阶段 2 的对照只作报告，以字幕逐文件对照和 `存档1` 的预览/导出测试为准。
 - `rotate` 滤镜把角度乘 2^20 转成 32 位整数，约 2048 弧度后溢出（默认 40 秒一圈时是几个小时之后）；现在滤镜图里写 `mod(...,2*PI)`，阶段 2 也先把角度折回一圈之内。
 - 阶段 2 先前漏掉了沉浸歌词的编码设置（CRF 16、aq-mode 3），已与阶段 1 统一。
+
+## 阶段 3：网页预览用同一份渲染器
+
+| 部分 | 代码 |
+|---|---|
+| 预览渲染器：项目 → 场景和逐帧排列（与导出完全相同），任意时刻画成 RGBA | `crates/wasm`（编译到 `wasm32-unknown-unknown`，约 2.4 MB，没有任何导入；C 接口，不用 wasm-bindgen） |
+| WebAssembly 里没有 FreeType：纯 Rust 的字形轮廓（ttf-parser）和光栅化 | `crates/render/src/ft_pure.rs`、`outline.rs`（不做 hinting，和 FreeType 平均差约 4/255） |
+| 字体按需取：网页先拿字体清单，渲染器缺哪个文件再取哪个 | `GET /api/font-registry`、`GET /api/font-file?path=`（只给清单里的文件） |
+| 网页这边：只提供会动的东西（视频帧按渲染器给的尺寸、模糊和位置画好、动态背景的明暗），其余都由渲染器画 | `web/js/app/wasm-preview.js`；`render.js` 只剩调度 |
+| 渲染器文件 | `GET /wasm/songcut_wasm.wasm`：打包时放在 `web/wasm/`，开发时直接用 `target/wasm32-unknown-unknown/release/` 里的 |
+
+删除的网页代码：`render-flow.js`、`render-vinyl.js`、`render-portrait.js`、`render-common.js`、`lib/center-record.js`、`lib/flow-text-cache.js`，以及 `lib/vinyl-theme.js`、`lib/hydrogen-theme.js`、`lib/portrait-themes.js` 里的绘制和几何（只留下编辑器要用的设置规则和取色）。拖动 / 缩放封面画面用的封面位置也改由渲染器给出。视频封面编辑器（`cover.js`）仍由网页自己画：那张图本身就是从网页导出的，不存在两份代码。
+
+预览在页面线程上同步绘制（`drawPreview()` 返回时画面已经更新）。改动项目后重建一次场景：浏览器里 50–190 ms（拖动元素时只重新摆放、不重画元素；背景、固定阴影、文字排版都有缓存）；播放时每帧 4–16 ms，沉浸歌词约 55 ms（色场放大和半透明底图按导出的精度逐像素合成）。为此给渲染器加的优化（稀疏模糊、矩形裁切、`alpha_composite` 跳过透明像素、未移动图层直接复制）都有与原算法逐字节比较的单元测试，导出仍与 `存档1` 逐字节一致。
+
+`存档1` 的预览/导出对比测试（容差 10）：各区域最大差 4.5（Linux），剩下的主要是测试取导出帧时 0.72 秒落在 0.733 秒那一帧，以及 JPEG 解码的细微差别。
 
 ## 测试策略
 

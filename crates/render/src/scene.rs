@@ -108,6 +108,43 @@ pub fn cover_box(theme: &str, layout: &Layout) -> ((i64, i64, i64, i64), i64) {
     }
 }
 
+thread_local! {
+    /// The last build's painted elements (before the free layout moves them), by
+    /// [`painted_key`] and element.
+    static PAINTED: std::cell::RefCell<Vec<(u64, std::rc::Rc<Image>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Everything a painted element can depend on: the whole project except where the free layout
+/// puts each element (x, y, scale), the video switch and whether the cover is cut out.
+fn painted_key(project: &Value, use_video: bool, dynamic_cover: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (use_video, dynamic_cover, crate::fonts::generation()).hash(&mut hasher);
+    let Value::Object(map) = project else {
+        project.to_string().hash(&mut hasher);
+        return hasher.finish();
+    };
+    for (key, value) in map {
+        key.hash(&mut hasher);
+        if key == "layouts" {
+            let mut placed = value.clone();
+            if let Value::Object(themes) = &mut placed {
+                for elements in themes.values_mut().filter_map(Value::as_object_mut) {
+                    for element in elements.values_mut().filter_map(Value::as_object_mut) {
+                        for moved in ["x", "y", "scale"] {
+                            element.remove(moved);
+                        }
+                    }
+                }
+            }
+            placed.to_string().hash(&mut hasher);
+        } else {
+            value.to_string().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 /// What the scene depends on besides the project.
 #[derive(Clone, Debug, Default)]
 pub struct SceneOptions {
@@ -191,10 +228,28 @@ pub fn build_scene(project: &Value, options: &SceneOptions) -> Scene {
         cover_mask = Some(mask);
     }
 
-    // Each element painted, cut out / clipped and moved by the free layout.
+    // Each element painted, cut out / clipped and moved by the free layout. The painted picture
+    // does not depend on where the layout moves it, so the live preview keeps the last build's
+    // pictures while an element is dragged or scaled.
+    let paint_key = painted_key(project, use_video, dynamic_cover);
+    let previous = PAINTED.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    let mut painted: Vec<(u64, std::rc::Rc<Image>)> = Vec::new();
     let mut layers: Vec<(String, Image)> = Vec::new();
     for (key, transform) in &layout.items {
         if !transform.visible || *key == "lyrics" {
+            continue;
+        }
+        let spec = layout.spec(key);
+        let bounds = (spec["x"].as_f64().unwrap_or(0.0), spec["y"].as_f64().unwrap_or(0.0));
+        let element_key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (paint_key, *key).hash(&mut hasher);
+            hasher.finish()
+        };
+        if let Some((_, image)) = previous.iter().find(|(k, _)| *k == element_key) {
+            layers.push((key.to_string(), transform_layer(image, bounds, transform)));
+            painted.push((element_key, image.clone()));
             continue;
         }
         let mut image = if *key == "progress" { renderer.progress_layer() } else { renderer.paint(key, 0.0) };
@@ -206,13 +261,13 @@ pub fn build_scene(project: &Value, options: &SceneOptions) -> Scene {
                 Draw::new(&mut image).ellipse([399.0, 359.0, 701.0, 661.0], None, Some([241, 230, 208, 188]), 5);
             }
         }
-        let spec = layout.spec(key);
         if spec.get("resizable").is_some_and(py::truthy) && spec.get("clip") != Some(&Value::Bool(false)) {
             image = clip_to_box(&image, layout.group_box(key));
         }
-        let bounds = (spec["x"].as_f64().unwrap_or(0.0), spec["y"].as_f64().unwrap_or(0.0));
         layers.push((key.to_string(), transform_layer(&image, bounds, transform)));
+        painted.push((element_key, std::rc::Rc::new(image)));
     }
+    PAINTED.with(|cell| *cell.borrow_mut() = painted);
 
     // Pre-combine consecutive still layers, keeping their order. The animated cover, the ASS
     // overlays and contrast-adaptive groups stay at their own depth. Still layers below every

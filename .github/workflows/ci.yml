@@ -48,6 +48,8 @@ jobs:
       # The Pillow the reference results were made with (Pillow 13 changed resampling).
       - run: pip install pillow==12.3.0 playwright
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Project rules and layout
         run: python tests/parity/core_probe.py 3000
@@ -91,6 +93,7 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
           cargo build --release -p songcut-studio
+          cargo build --release --target wasm32-unknown-unknown -p songcut-wasm
           python tests/parity/export_compare.py --keep export-diff
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
@@ -114,11 +117,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Tests
         run: cargo test --all
       - name: Build
-        run: cargo build --release --bin songcut
+        run: |
+          cargo build --release --bin songcut
+          cargo build --release --target wasm32-unknown-unknown -p songcut-wasm
       - name: Package
         shell: pwsh
         run: |
@@ -126,6 +133,8 @@ jobs:
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item target/release/songcut.exe $dir/
           Copy-Item -Recurse web $dir/web
+          New-Item -ItemType Directory -Force $dir/web/wasm | Out-Null
+          Copy-Item target/wasm32-unknown-unknown/release/songcut_wasm.wasm $dir/web/wasm/
           Copy-Item README.md $dir/
           Compress-Archive -Path "$dir/*" -DestinationPath songcut-windows.zip -Force
       - name: Smoke test
@@ -137,6 +146,8 @@ jobs:
           if ($status.app -ne "songcut-stream-clip") { throw "unexpected status" }
           $page = Invoke-WebRequest http://127.0.0.1:18765/ -UseBasicParsing
           if ($page.StatusCode -ne 200) { throw "page not served" }
+          $wasm = Invoke-WebRequest http://127.0.0.1:18765/wasm/songcut_wasm.wasm -UseBasicParsing
+          if ($wasm.Headers["Content-Type"] -ne "application/wasm") { throw "preview renderer not served" }
           Invoke-RestMethod -Method Post http://127.0.0.1:18765/api/shutdown | Out-Null
           Start-Sleep -Seconds 1
           if (-not $process.HasExited) { Stop-Process $process; throw "did not stop on /api/shutdown" }
@@ -168,8 +179,12 @@ jobs:
       - name: FFmpeg (with libass)
         run: choco install ffmpeg -y --no-progress
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p songcut-studio
+      - run: |
+          cargo build --release -p songcut-studio
+          cargo build --release --target wasm32-unknown-unknown -p songcut-wasm
       # The probes again with Windows' own fonts and C library (the parity job runs them on Linux).
       - name: Probes on Windows
         shell: bash

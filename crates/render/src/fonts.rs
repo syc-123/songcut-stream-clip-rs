@@ -495,8 +495,17 @@ pub fn init_remote(description: &Value) -> bool {
     REMOTE.set(remote).is_ok() && REGISTRY.set(registry).is_ok()
 }
 
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Changes whenever a font file arrives (remote registry): pictures painted before may have
+/// used a fallback font, so caches of painted text include it in their keys.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Hand over a font file's bytes (remote registry).
 pub fn provide(path: &Path, data: Vec<u8>) {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(remote) = REMOTE.get() {
         if let Ok(mut files) = remote.files.lock() {
             files.insert(path.to_path_buf(), Arc::new(data));

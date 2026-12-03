@@ -1,8 +1,10 @@
+// 黑胶 (vinyl) theme settings for the editor: turn speed, the record's angle (for dragging
+// the picture on the turning label) and the background gradient sampled from the video.
+// The picture itself is drawn by the renderer (crates/render).
 (function (root) {
   "use strict";
 
   const DEFAULT_GRADIENT = ["#102553", "#183d79", "#5b71bd"];
-  const LABEL = Object.freeze({ x: 400, y: 360, size: 300, cx: 550, cy: 510, radius: 150 });
 
   /** Seconds per turn, 5-80; 0 means the record does not turn (不旋转). */
   function normalizeSecondsPerTurn(value) {
@@ -89,82 +91,8 @@
     }
   }
 
-  function drawBackground(ctx, project, image, width, height) {
-    if (project.vinylBackgroundMode === "custom-image" && image) {
-      const iw = image.naturalWidth, ih = image.naturalHeight;
-      const scale = Math.max(width / iw, height / ih);
-      const cropW = width / scale, cropH = height / scale;
-      ctx.drawImage(image, (iw - cropW) / 2, (ih - cropH) / 2, cropW, cropH, 0, 0, width, height);
-      ctx.fillStyle = "rgba(5,13,29,.23)";
-      ctx.fillRect(0, 0, width, height);
-      return;
-    }
-    const colors = normalizeGradientColors(project.vinylBackgroundColors);
-    const gradient = ctx.createLinearGradient(0, 0, width, height);
-    gradient.addColorStop(0, colors[0]);
-    gradient.addColorStop(.56, colors[1]);
-    gradient.addColorStop(1, colors[2]);
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, width, height);
-  }
-
-  function drawRecord(ctx, drawCenterArt, angle = 0, includeArm = true) {
-    const { cx, cy, radius } = LABEL;
-    ctx.save();
-    ctx.shadowColor = "rgba(0,0,0,.48)";
-    ctx.shadowBlur = 42;
-    ctx.shadowOffsetY = 18;
-    ctx.fillStyle = "#0d111a";
-    ctx.beginPath(); ctx.arc(cx, cy, 256, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
-
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(angle);
-    ctx.translate(-cx, -cy);
-    const sheen = ctx.createLinearGradient(cx - 210, cy - 230, cx + 215, cy + 230);
-    sheen.addColorStop(0, "#0b0d12"); sheen.addColorStop(.25, "#1c2638");
-    sheen.addColorStop(.48, "#080a10"); sheen.addColorStop(.72, "#263a62"); sheen.addColorStop(1, "#090b10");
-    ctx.fillStyle = sheen;
-    ctx.beginPath(); ctx.arc(cx, cy, 247, 0, Math.PI * 2); ctx.fill();
-    for (let ring = 0; ring < 47; ring++) {
-      const groove = 166 + ring * 1.62;
-      ctx.strokeStyle = ring % 4 === 0 ? "rgba(180,196,223,.10)" : "rgba(0,0,0,.19)";
-      ctx.lineWidth = ring % 5 === 0 ? 1.4 : .6;
-      ctx.beginPath(); ctx.arc(cx, cy, groove, 0, Math.PI * 2); ctx.stroke();
-    }
-    ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.clip();
-    drawCenterArt();
-    ctx.restore();
-    ctx.strokeStyle = "rgba(241,230,208,.72)";
-    ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.arc(cx, cy, radius + 1, 0, Math.PI * 2); ctx.stroke();
-    ctx.restore();
-    if (includeArm) drawArm(ctx);
-  }
-
-  function drawArm(ctx) {
-    ctx.save();
-    ctx.shadowColor = "rgba(0,0,0,.55)";
-    ctx.shadowBlur = 8;
-    ctx.shadowOffsetY = 4;
-    ctx.strokeStyle = "#e7e9ed";
-    ctx.lineWidth = 17;
-    ctx.lineCap = "round";
-    ctx.beginPath(); ctx.moveTo(448, 185); ctx.lineTo(610, 300); ctx.lineTo(735, 327); ctx.stroke();
-    ctx.restore();
-    ctx.fillStyle = "#dce1e9";
-    ctx.beginPath(); ctx.arc(448, 185, 18, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#1c2536";
-    ctx.beginPath(); ctx.arc(448, 185, 8, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#f6f7f8";
-    ctx.fillRect(728, 314, 40, 27);
-  }
-
-  const api = { DEFAULT_GRADIENT, LABEL, normalizeGradientColors, gradientColorsFromPixels,
-    normalizeSecondsPerTurn, rotationAngle,
-    sampleGradientFromVideo, drawBackground, drawRecord, drawArm };
+  const api = { DEFAULT_GRADIENT, normalizeGradientColors, gradientColorsFromPixels,
+    normalizeSecondsPerTurn, rotationAngle, sampleGradientFromVideo };
   root.SongcutVinylTheme = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

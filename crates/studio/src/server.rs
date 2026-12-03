@@ -488,6 +488,33 @@ async fn finish(app: &Shared, job: &Arc<Job>) -> Result<Value, String> {
     Ok(json!({ "state": "preparing-overlay" }))
 }
 
+/// Where the preview renderer is: packed next to the page (`web/wasm/`), or — in a checkout —
+/// the wasm build's output (`cargo build --release --target wasm32-unknown-unknown -p
+/// songcut-wasm`). `SONGCUT_WASM` names another file.
+pub fn preview_wasm(app: &AppState) -> Option<PathBuf> {
+    let candidates = [
+        std::env::var_os("SONGCUT_WASM").map(PathBuf::from),
+        Some(app.web.join("wasm").join("songcut_wasm.wasm")),
+        Some(app.root.join("target").join("wasm32-unknown-unknown").join("release").join("songcut_wasm.wasm")),
+    ];
+    candidates.into_iter().flatten().find(|path| path.is_file())
+}
+
+async fn wasm(State(app): State<Shared>) -> Response {
+    let data = match preview_wasm(&app) {
+        Some(path) => tokio::fs::read(path).await.ok(),
+        None => None,
+    };
+    match data {
+        Some(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, "application/wasm")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(Body::from(bytes))
+            .unwrap(),
+        None => error(StatusCode::NOT_FOUND, "预览渲染器（songcut_wasm.wasm）不存在，请先构建"),
+    }
+}
+
 async fn api_missing() -> Response {
     error(StatusCode::NOT_FOUND, "接口不存在")
 }
@@ -506,6 +533,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/exports", post(exports_create))
         .route("/api/exports/{id}/{action}", get(job_get).post(job_post))
         .route("/api/{*rest}", get(api_missing).post(api_missing))
+        .route("/wasm/songcut_wasm.wasm", get(wasm))
         .fallback_service(tower::ServiceBuilder::new().layer(no_cache).service(page))
         .layer(DefaultBodyLimit::max(300 * 1024 * 1024))
         .with_state(app)

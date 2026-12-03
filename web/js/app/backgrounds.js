@@ -146,8 +146,8 @@ function createMotionBackground({ theme, nameKey, blurKey, stillBlurKey, ids, pr
   return bg;
 }
 
-/** Samples the background brightness under each layout group (5x per second) and
- *  eases text between light and dark. Mirrors studio/contrast.py used for export. */
+/** Samples the background brightness under each layout group (5x per second) and eases
+ *  text between light (0) and dark (1). The export samples its own (contrast.rs). */
 function createGroupContrast(bg, regions) {
   const sampler = document.createElement("canvas");
   sampler.width = 320; sampler.height = 180;
@@ -159,8 +159,8 @@ function createGroupContrast(bg, regions) {
   return function groupContrast(group) {
     const s = states[group] || (states[group] = { source: null, tone: "light", amount: 0, sampleAt: 0, lastAt: 0 });
     const videoEl = bg.video;
-    if (!bg.file) { s.source = null; s.colors = null; return null; }
-    if (videoEl.readyState < 2 || videoEl.seeking) return s.source === bg.file ? (s.colors || null) : null;
+    if (!bg.file) { s.source = null; return null; }
+    if (videoEl.readyState < 2 || videoEl.seeking) return s.source === bg.file ? s.amount : null;
     const now = performance.now(), fresh = s.source !== bg.file;
     const transform = state.project.layouts?.[bg.theme]?.[group];
     const geometry = JSON.stringify(transform || {});
@@ -189,12 +189,7 @@ function createGroupContrast(bg, regions) {
     }
     s.amount = lyricContrast.blendTone(s.amount, s.tone === "dark" ? 1 : 0, (now - s.lastAt) / 1000);
     s.lastAt = now;
-    const color = (light, dark, alpha) => `rgba(${light.map((v, i) => Math.round(v + (dark[i] - v) * s.amount)).join(",")},${alpha})`;
-    s.colors = {
-      color, active: color([255, 250, 247], [21, 28, 36], 1), idle: color([255, 248, 245], [32, 42, 53], .72),
-      activeTranslation: color([255, 248, 245], [37, 49, 62], .82), idleTranslation: color([255, 248, 245], [52, 65, 77], .5)
-    };
-    return s.colors;
+    return s.amount;
   };
 }
 
@@ -225,6 +220,22 @@ export const vinylContrast = createGroupContrast(vinylBackground, {
   controls: { x: 838, y: 970, width: 250, height: 72 },
   footer: { x: 100, y: 997, width: 530, height: 36 }
 });
+
+/** {group: tone} for the contrast-adaptive elements over the dynamic background (lyrics,
+ *  info, progress, controls, footer), or null without one. */
+export function contrastFor(theme) {
+  const bg = backgroundFor(theme);
+  if (!bg?.file) return null;
+  const sample = theme === "flow-player" ? flowContrast : vinylContrast;
+  const groups = Object.keys(window.SongcutLayout.groups(theme))
+    .filter(group => ["lyrics", "info", "progress", "controls", "footer"].includes(group));
+  const tones = {};
+  for (const group of groups) {
+    const tone = sample(group);
+    if (tone !== null && tone !== undefined) tones[group] = Math.round(tone * 255) / 255;
+  }
+  return tones;
+}
 
 export function backgroundFor(theme) {
   return theme === "flow-player" ? flowBackground : theme === "vinyl-player" ? vinylBackground : null;
