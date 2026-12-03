@@ -49,17 +49,19 @@ def over_grey(layer: Image.Image) -> Image.Image:
     return Image.alpha_composite(base, layer).convert("RGB")
 
 
-def score(a: Image.Image, b: Image.Image) -> tuple[float, float]:
+def score(a: Image.Image, b: Image.Image) -> tuple[float, float, tuple[int, int, int, int]]:
     full = sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) / 3
     small = (a.width // 4, a.height // 4)
     diff = ImageChops.difference(a.resize(small, Image.BOX), b.resize(small, Image.BOX))
     # worst 120x68 (canvas 480x270) tile, like a layout region
-    worst = 0.0
+    worst, where = 0.0, (0, 0, 480, 272)
     for top in range(0, small[1], 68):
         for left in range(0, small[0], 120):
             tile = diff.crop((left, top, min(left + 120, small[0]), min(top + 68, small[1])))
-            worst = max(worst, sum(ImageStat.Stat(tile).mean) / 3)
-    return full, worst
+            value = sum(ImageStat.Stat(tile).mean) / 3
+            if value > worst:
+                worst, where = value, (left * 4, top * 4, left * 4 + 480, top * 4 + 272)
+    return full, worst, where
 
 
 def main() -> int:
@@ -67,6 +69,7 @@ def main() -> int:
     parser.add_argument("folders", nargs="+", type=Path)
     parser.add_argument("--times", default="0,700,1500")
     parser.add_argument("--keep", type=Path)
+    parser.add_argument("--dump", type=float, help="print the worst tile (libass | ours) as base64 PNG above this score")
     args = parser.parse_args()
     times = [int(t) for t in args.times.split(",")]
     worst_all = 0.0
@@ -86,7 +89,7 @@ def main() -> int:
                     ours = Image.open(f"{prefix}-{ms}.png").convert("RGBA")
                     theirs = libass_layer(ass, alpha_ass, (width, height), ms)
                     a, b = over_grey(theirs), over_grey(ours)
-                    full, worst = score(a, b)
+                    full, worst, where = score(a, b)
                     # Where the ink is: centroid shift and ink ratio (ours / libass).
                     ta = np.asarray(theirs, dtype=np.float64)[..., 3]
                     oa = np.asarray(ours, dtype=np.float64)[..., 3]
@@ -98,6 +101,14 @@ def main() -> int:
                         shift = f"  ink shift ({cx:+.2f}, {cy:+.2f}) px  ink ratio {oa.sum() / ta.sum():.3f}"
                     worst_all = max(worst_all, worst)
                     print(f"{folder.name:24} {ass.stem:22} {ms:6} ms  mean {full:5.2f}  worst region {worst:5.2f}{shift}")
+                    if args.dump is not None and worst > args.dump:
+                        pair = Image.new("RGB", (960, 272))
+                        pair.paste(a.crop(where), (0, 0))
+                        pair.paste(b.crop(where), (480, 0))
+                        stream = io.BytesIO()
+                        pair.save(stream, "PNG", optimize=True)
+                        import base64
+                        print(f"DUMP {folder.name}-{ass.stem}-{ms} {where} {base64.b64encode(stream.getvalue()).decode()}")
                     if args.keep:
                         args.keep.mkdir(parents=True, exist_ok=True)
                         tag = f"{folder.name}-{ass.stem}-{ms}"
