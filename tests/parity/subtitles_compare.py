@@ -27,10 +27,11 @@ EXE = ROOT / "target" / "release" / "examples" / "subtitles"
 def libass_layer(ass: Path, alpha_ass: Path, size, ms: int) -> Image.Image:
     width, height = size
     frames = []
+    fontsdir = ":fontsdir=fonts" if (ass.parent / "fonts").is_dir() else ""
     for name in (ass.name, alpha_ass.name):
         # Same graph as the export: a black canvas at 1000 fps so frame n is at n ms.
         graph = (f"color=c=black:s={width}x{height}:r=1000:d={ms / 1000 + 0.002:.3f},format=rgb24,"
-                 f"ass={name},trim=start_frame={ms}:end_frame={ms + 1}")
+                 f"ass={name}{fontsdir},trim=start_frame={ms}:end_frame={ms + 1}")
         out = subprocess.run(["ffmpeg", "-v", "error", "-filter_complex", graph, "-frames:v", "1",
                               "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
                              cwd=ass.parent, capture_output=True, check=True).stdout

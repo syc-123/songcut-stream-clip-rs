@@ -192,6 +192,8 @@ jobs:
           pip install numpy
           cargo build --release -p songcut-render --example subtitles
           cargo build --release -p songcut-studio --example export_command
+          python tests/parity/subtitle_synthetic.py subtitle-synthetic
+          ffmpeg -hide_banner -version | head -3
           python tests/parity/subtitle_jobs.py subtitle-jobs
           python tests/parity/subtitles_compare.py subtitle-jobs/* --times 0,700,1100,1500 --dump 1.0
         env:
