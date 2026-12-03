@@ -6,7 +6,7 @@
 - **导出更快**：每一帧由 Rust 在多个核心上并行渲染，FFmpeg 只负责解码和编码；
 - **预览和导出出自同一份渲染代码**（编译成 WebAssembly 给网页预览用），效果天然一致。
 
-> 当前进度：**阶段 1 已完成**，`songcut.exe` 可以直接替换 Python 版使用。**阶段 2 进行中**：现在每一帧由 songcut 自己多核合成，FFmpeg 只负责解码和编码，导出快 1.8–4.6 倍（2 核机器，核心越多越明显），画面与阶段 1 在容差之内。详见 [docs/MIGRATION.md](docs/MIGRATION.md)。
+> 当前进度：**阶段 1 已完成**，`songcut.exe` 可以直接替换 Python 版使用。**阶段 2**：所有导出的每一帧都由 songcut 自己多核合成，FFmpeg 只负责解码和编码，导出快 1.8–4.6 倍（2 核机器测得），画面与阶段 1 在容差之内；还顺带修正了新版 FFmpeg 下歌词不完全不透明的问题。详见 [docs/MIGRATION.md](docs/MIGRATION.md)。
 
 ## 使用（Windows）
 
