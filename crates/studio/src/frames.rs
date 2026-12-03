@@ -216,7 +216,7 @@ pub fn plan(job: &ExportJob, assets: &Assets, fps: u32) -> Result<Plan, String> 
                 Vec::new()
             } else {
                 let source = load_png(&path.join("layout-cover-source.png"))?;
-                source.data.chunks_exact(4).flat_map(|px| [px[0], px[1], px[2]]).collect()
+                source.data.as_chunks::<4>().0.iter().flat_map(|px| [px[0], px[1], px[2]]).collect()
             };
             let (mw, mh, mask) = load_gray(&path.join("layout-cover-mask.png"))?;
             let spec = layout.spec("cover");

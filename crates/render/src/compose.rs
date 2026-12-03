@@ -24,7 +24,7 @@ impl Frame {
     /// From straight-alpha RGBA, dropping alpha (an opaque background).
     pub fn from_rgba(width: usize, height: usize, rgba: &[u8]) -> Frame {
         let mut data = Vec::with_capacity(width * height * 3);
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0.iter() {
             data.extend_from_slice(&px[..3]);
         }
         Frame { width, height, data }
@@ -90,7 +90,7 @@ pub fn adapt(layer: &mut [u8], mask: u8) {
     }
     let m = u32::from(mask);
     let inverse = 255 - m;
-    for px in layer.chunks_exact_mut(4) {
+    for px in layer.as_chunks_mut::<4>().0.iter_mut() {
         if px[3] == 0 {
             continue;
         }
@@ -191,7 +191,7 @@ pub fn rotate(src: &[u8], width: usize, height: usize, angle: f64) -> Vec<u8> {
 /// Packed RGB + a gray mask → straight RGBA (`alphamerge`).
 pub fn alphamerge(rgb: &[u8], mask: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(mask.len() * 4);
-    for (px, &a) in rgb.chunks_exact(3).zip(mask) {
+    for (px, &a) in rgb.as_chunks::<3>().0.iter().zip(mask) {
         out.extend_from_slice(&[px[0], px[1], px[2], a]);
     }
     out

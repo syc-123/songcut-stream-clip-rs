@@ -564,7 +564,7 @@ fn parse_drawing(text: &str, scale: u32) -> Path {
     let mut command = 'm';
     let mut values: Vec<f64> = Vec::new();
     let flush = |path: &mut Path, command: char, values: &mut Vec<f64>| {
-        let points: Vec<P> = values.chunks_exact(2).map(|c| P { x: c[0] * unit, y: c[1] * unit }).collect();
+        let points: Vec<P> = values.as_chunks::<2>().0.iter().map(|c| P { x: c[0] * unit, y: c[1] * unit }).collect();
         match command {
             'm' | 'n' => {
                 if let Some(first) = points.first() {
@@ -575,7 +575,7 @@ fn parse_drawing(text: &str, scale: u32) -> Path {
                 }
             }
             'l' => points.iter().for_each(|p| path.seg(Seg::Line(*p))),
-            'b' => points.chunks_exact(3).for_each(|c| path.seg(Seg::Cubic(c[0], c[1], c[2]))),
+            'b' => points.as_chunks::<3>().0.iter().for_each(|c| path.seg(Seg::Cubic(c[0], c[1], c[2]))),
             _ => {}
         }
         values.clear();
@@ -976,7 +976,7 @@ impl Canvas {
         for y in y0..y1 {
             let src = &self.data[(y * self.width + x0) * 4..(y * self.width + x1) * 4];
             let dst = &mut out[(y - y0) * (x1 - x0) * 4..(y - y0 + 1) * (x1 - x0) * 4];
-            for (o, px) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            for (o, px) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0.iter()) {
                 let a = px[3];
                 if a == 0 {
                     continue;
@@ -993,7 +993,7 @@ impl Canvas {
     /// Straight-alpha copy (what the phase 1 pipeline rebuilt with alphamerge + unpremultiply).
     pub fn to_image(&self) -> Image {
         let mut image = Image::new(self.width as u32, self.height as u32);
-        for (out, px) in image.data.chunks_exact_mut(4).zip(self.data.chunks_exact(4)) {
+        for (out, px) in image.data.as_chunks_mut::<4>().0.iter_mut().zip(self.data.as_chunks::<4>().0.iter()) {
             let a = px[3];
             if a == 0 {
                 continue;
