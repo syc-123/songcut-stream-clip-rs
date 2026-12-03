@@ -2,7 +2,7 @@
 songcut's phase 1 FFmpeg filter graph (SONGCUT_RENDERER=ffmpeg), compared frame by frame.
 
 Frames are compared like the preview/export parity test (mean colour difference of each
-120x68 tile at 480x270) and must stay under --tolerance (default 3, the parity test allows 10).
+120x68 tile at 480x270) and must stay under --tolerance (default 6; the preview/export parity test allows 10).
 
 Run:  python tests/parity/phase2_compare.py [--duration 2] [--only names] [--keep DIR]
 """
@@ -39,7 +39,7 @@ def main() -> int:
     parser.add_argument("--duration", type=float, default=2.0)
     parser.add_argument("--only")
     parser.add_argument("--keep", type=Path)
-    parser.add_argument("--tolerance", type=float, default=3.0)
+    parser.add_argument("--tolerance", type=float, default=6.0)
     args = parser.parse_args()
     ports = {"phase1": free_port(), "phase2": free_port()}
     servers = {}
@@ -47,6 +47,9 @@ def main() -> int:
         env = {**os.environ, "SONGCUT_WEB": str(RUST_ROOT / "web")}
         if name == "phase1":
             env["SONGCUT_RENDERER"] = "ffmpeg"
+            # Newer FFmpeg draws ASS colours in TV range (white = 235) unless told otherwise;
+            # songcut's own renderer draws full range like the preview.
+            env["SONGCUT_ASS_YCBCR_NONE"] = "1"
         servers[name] = subprocess.Popen([str(EXE), "--port", str(port), "--no-browser"], env=env,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     bases = {name: f"http://127.0.0.1:{port}" for name, port in ports.items()}

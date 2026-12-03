@@ -847,7 +847,13 @@ pub fn ass_text(project: &Value, duration: f64, only: Only, contrast: Option<&[f
     let duration_cs = ((duration * 100.0).round_ties_even() as i64).max(1);
     let theme = theme_of(project);
     let (width, height) = canvas_size(theme);
-    let header = ASS_HEADER.replace("{width}", &width.to_string()).replace("{height}", &height.to_string());
+    let mut header = ASS_HEADER.replace("{width}", &width.to_string()).replace("{height}", &height.to_string());
+    // FFmpeg 8+ maps ASS colours through the script's YCbCr matrix, which defaults to TV range:
+    // white comes out as 235 and text is never fully opaque. 存档1 wrote no matrix, so phase 1
+    // keeps that; SONGCUT_ASS_YCBCR_NONE=1 (used by phase2_compare.py) asks for none.
+    if std::env::var_os("SONGCUT_ASS_YCBCR_NONE").is_some() {
+        header = header.replace("ScaledBorderAndShadow: yes\n", "ScaledBorderAndShadow: yes\nYCbCr Matrix: None\n");
+    }
     let layout = songcut_core::normalize_layout(project);
     let mut events = Events { lines: Vec::new() };
     if is_portrait(theme) {
