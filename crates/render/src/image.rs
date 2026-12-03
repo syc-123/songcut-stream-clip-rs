@@ -389,8 +389,15 @@ impl Image {
     }
 }
 
+/// WebAssembly has no mozjpeg: the `image` crate decodes JPEG (a level or two off Pillow).
+#[cfg(target_arch = "wasm32")]
+fn decode_jpeg(_bytes: &[u8]) -> Option<Image> {
+    None
+}
+
 /// JPEG through libjpeg-turbo's decoder (mozjpeg), as Pillow does: same IDCT, same fancy
 /// chroma upsampling, so the pixels are identical. CMYK files fall back to the `image` crate.
+#[cfg(not(target_arch = "wasm32"))]
 fn decode_jpeg(bytes: &[u8]) -> Option<Image> {
     std::panic::catch_unwind(|| {
         let decompress = mozjpeg::Decompress::new_mem(bytes).ok()?;

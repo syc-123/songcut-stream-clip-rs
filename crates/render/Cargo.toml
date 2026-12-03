@@ -13,10 +13,17 @@ unicode-script = "0.5.9"
 unicode-general-category = "1.1.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 base64 = "0.23.1"
+ab_glyph_rasterizer = "0.1.10"
+
+# C libraries (Pillow's JPEG decoder and text rasteriser) only outside WebAssembly.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mozjpeg = { version = "0.10.13", default-features = false }
 mozjpeg-sys = { version = "2.2.3", default-features = false, features = ["unwinding"] }
 freetype-sys-nopng = { version = "0.24.0", features = ["bundled"] }
-ab_glyph_rasterizer = "0.1.10"
+
+[features]
+# The pure-Rust text rasteriser (what WebAssembly uses) in a native build.
+pure-text = []
 
 [dev-dependencies]
 sha2 = "0.11.3"
