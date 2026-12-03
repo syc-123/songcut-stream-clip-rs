@@ -36,6 +36,13 @@ def tile_score(a: Image.Image, b: Image.Image) -> tuple[float, tuple[int, int, i
     return worst, where
 
 
+def frame_by_index(video: Path, n: int) -> Image.Image:
+    import io
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vf", f"select=eq(n\\,{n})", "-frames:v", "1",
+                          "-f", "image2pipe", "-vcodec", "png", "pipe:1"], capture_output=True, check=True).stdout
+    return Image.open(io.BytesIO(out)).convert("RGB")
+
+
 def dump(tag: str, a: Image.Image, b: Image.Image, where) -> None:
     """The worst tile, phase 1 | phase 2, as base64 PNG in the log (CI artifacts may be out of reach)."""
     import base64
@@ -100,6 +107,14 @@ def main() -> int:
                         args.keep.mkdir(parents=True, exist_ok=True)
                         a.save(args.keep / f"{case['name']}-{index}-phase1.png")
                         b.save(args.keep / f"{case['name']}-{index}-phase2.png")
+                if worst > args.tolerance / 2:
+                    # Diagnose a time offset: phase 2's frame n against phase 1's frames n-2..n+2.
+                    n = 3
+                    ours = frame_by_index(outputs["phase2"], n)
+                    offsets = []
+                    for shift in range(-2, 3):
+                        offsets.append(f"{shift:+d}:{tile_score(frame_by_index(outputs['phase1'], n + shift), ours)[0]:.2f}")
+                    print(f"    frame {n} of phase 2 vs phase 1 frames n-2..n+2: {' '.join(offsets)}", flush=True)
                 identical = outputs["phase1"].read_bytes() == outputs["phase2"].read_bytes()
                 ok = worst <= args.tolerance
                 failures += not ok
