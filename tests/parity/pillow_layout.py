@@ -14,6 +14,8 @@ if os.environ.get("SONGCUT_TEXT_LAYOUT") == "basic":
     ImageFont.core.HAVE_RAQM = False
 elif os.environ.get("SONGCUT_TEXT_LAYOUT") == "raqm" and not features.check("raqm"):
     raise SystemExit("SONGCUT_TEXT_LAYOUT=raqm but this Pillow has no Raqm")
+# The probes compare with 存档1 byte for byte, so songcut writes 存档1's exact ASS / commands.
+os.environ["SONGCUT_LEGACY"] = "1"
 # Tell the Rust probe what Pillow actually does here.
 os.environ["SONGCUT_TEXT_LAYOUT"] = "raqm" if ImageFont.core.HAVE_RAQM else "basic"
 print(f"text layout: {os.environ['SONGCUT_TEXT_LAYOUT']}")

@@ -2,7 +2,8 @@
 songcut (Rust) through the HTTP API, compared frame by frame.
 
 Both services run the same FFmpeg, so identical overlay PNGs / ASS files / commands give
-identical frames. songcut runs its phase 1 filter graph here (SONGCUT_RENDERER=ffmpeg);
+identical frames. songcut runs its phase 1 filter graph here (SONGCUT_RENDERER=ffmpeg) exactly as 存档1 wrote it
+(SONGCUT_LEGACY=1: no YCbCr matrix fix, no rotate angle fix);
 phase2_compare.py compares the frames songcut draws itself with that graph. The check decodes both MP4s at a few moments and reports the largest
 per-channel difference.
 
@@ -208,6 +209,10 @@ def cases(duration: float) -> list[dict]:
     found.append({"name": "immersive-video", "media": "video", "request": {
         "duration": duration, "filename": "沉浸", "useVideo": True,
         "placement": {"dx": 0, "dy": -50, "dw": 1143, "dh": 643}, "project": project}})
+    project = {"theme": "immersive-lyrics", "title": "十位色深", "lyrics": LYRICS, "cover": cover_uri(),
+               "immersive10bit": True}
+    found.append({"name": "immersive-10bit", "media": "audio", "request": {
+        "duration": duration, "filename": "十位", "useVideo": False, "project": project}})
     return found
 
 
@@ -226,7 +231,8 @@ def main() -> int:
     py_port, rs_port = free_port(), free_port()
     # The phase 1 filter graph (byte-identical to 存档1); phase2_compare.py checks songcut's own
     # frames against it.
-    env = {**os.environ, "SONGCUT_WEB": str(RUST_ROOT / "web"), "SONGCUT_RENDERER": "ffmpeg"}
+    env = {**os.environ, "SONGCUT_WEB": str(RUST_ROOT / "web"), "SONGCUT_RENDERER": "ffmpeg",
+           "SONGCUT_LEGACY": "1"}
     servers = [
         subprocess.Popen([sys.executable, "-c", "import sys; from studio.server import main; main(sys.argv[1:])", "--port", str(py_port)], cwd=PY_ROOT,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),

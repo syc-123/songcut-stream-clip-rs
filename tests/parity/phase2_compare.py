@@ -69,9 +69,6 @@ def main() -> int:
         env = {**os.environ, "SONGCUT_WEB": str(RUST_ROOT / "web")}
         if name == "phase1":
             env["SONGCUT_RENDERER"] = "ffmpeg"
-            # Newer FFmpeg draws ASS colours in TV range (white = 235) unless told otherwise;
-            # songcut's own renderer draws full range like the preview.
-            env["SONGCUT_ASS_YCBCR_NONE"] = "1"
         servers[name] = subprocess.Popen([str(EXE), "--port", str(port), "--no-browser"], env=env,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     bases = {name: f"http://127.0.0.1:{port}" for name, port in ports.items()}

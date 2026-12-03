@@ -17,5 +17,12 @@ pub mod subtitles;
 pub mod text;
 
 pub use artwork::cover_image;
+
+/// `SONGCUT_LEGACY=1` reproduces 存档1 byte for byte, including the problems newer FFmpeg
+/// versions have with it (ASS colours in TV range, the rotate angle overflow). Only the
+/// comparison tools set it; exports get the fixed behaviour.
+pub fn legacy() -> bool {
+    std::env::var_os("SONGCUT_LEGACY").is_some_and(|value| value == "1")
+}
 pub use image::{decode_image, Filter, Gray, Image};
 pub use text::{fit_text, wrap_text, Font};

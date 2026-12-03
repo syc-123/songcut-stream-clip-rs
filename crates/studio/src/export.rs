@@ -592,10 +592,14 @@ pub fn build_command(job: &ExportJob, ffmpeg: &Path, fps: u32, assets: &Assets, 
             let mut src = "cover_pixels".to_string();
             let period = vinyl_seconds_per_turn(project.get("vinylSecondsPerTurn"));
             if ROTATING_COVER.contains(&theme) && period != 0.0 {
-                graph.push(format!(
-                    "[{src}]rotate=2*PI*t/{}:ow={width}:oh={height}:fillcolor=black[cover_rotated]",
-                    py::format_g(period)
-                ));
+                // FFmpeg turns angle * 2^20 into a 32-bit int, which overflows after ~2048
+                // radians; keep the angle within one turn (SONGCUT_LEGACY=1: 存档1's expression).
+                let angle = if songcut_render::legacy() {
+                    format!("2*PI*t/{}", py::format_g(period))
+                } else {
+                    format!("'mod(2*PI*t/{},2*PI)'", py::format_g(period))
+                };
+                graph.push(format!("[{src}]rotate={angle}:ow={width}:oh={height}:fillcolor=black[cover_rotated]"));
                 src = "cover_rotated".into();
             }
             graph.push(format!("[{}:v]format=gray[cover_mask]", input(&inputs, "mask").unwrap_or(0)));
@@ -672,14 +676,6 @@ pub fn build_command(job: &ExportJob, ffmpeg: &Path, fps: u32, assets: &Assets, 
     }
     let pixel_format = if ten_bit { "yuv420p10le" } else { "yuv420p" };
     graph.push(format!("[{current}]format={pixel_format}[v]"));
-    // 沉浸歌词's large dark gradients get more bits: lower CRF, adaptive quantisation.
-    let quality: Vec<String> = if immersive.is_some() {
-        ["-crf", "16", "-x264-params", "aq-mode=3:aq-strength=1.0:deblock=-2,-2:psy-rd=1.0,0.15"]
-            .map(String::from)
-            .to_vec()
-    } else {
-        ["-crf", "18"].map(String::from).to_vec()
-    };
     cmd.extend([
         "-filter_complex".to_string(),
         graph.join(";"),
@@ -688,17 +684,33 @@ pub fn build_command(job: &ExportJob, ffmpeg: &Path, fps: u32, assets: &Assets, 
         "-map".into(),
         "1:a:0?".into(),
     ]);
-    cmd.extend(["-c:v", "libx264", "-preset", "veryfast"].map(String::from));
-    cmd.extend(quality);
-    if ten_bit {
-        cmd.extend(["-profile:v".to_string(), "high10".to_string()]);
-    }
-    cmd.extend(["-pix_fmt".to_string(), pixel_format.to_string(), "-r".to_string(), fps.to_string()]);
+    cmd.extend(video_codec_args(assets));
+    cmd.extend(["-r".to_string(), fps.to_string()]);
     cmd.extend(["-c:a", "aac", "-b:a", "192k", "-t"].map(String::from));
     cmd.push(f6(duration));
     cmd.extend(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"].map(String::from));
     cmd.push(file("output.mp4"));
     cmd
+}
+
+/// The x264 settings of an export: 沉浸歌词's large dark gradients get more bits (lower CRF,
+/// adaptive quantisation) and, when asked, 10 bits.
+pub fn video_codec_args(assets: &Assets) -> Vec<String> {
+    let immersive = assets.immersive.as_ref();
+    let ten_bit = immersive.is_some_and(|settings| settings.ten_bit);
+    let mut args: Vec<String> = ["-c:v", "libx264", "-preset", "veryfast"].map(String::from).to_vec();
+    if immersive.is_some() {
+        args.extend(
+            ["-crf", "16", "-x264-params", "aq-mode=3:aq-strength=1.0:deblock=-2,-2:psy-rd=1.0,0.15"].map(String::from),
+        );
+    } else {
+        args.extend(["-crf", "18"].map(String::from));
+    }
+    if ten_bit {
+        args.extend(["-profile:v", "high10"].map(String::from));
+    }
+    args.extend(["-pix_fmt".to_string(), if ten_bit { "yuv420p10le" } else { "yuv420p" }.to_string()]);
+    args
 }
 
 /// contrast.sample_background_groups: brightness timelines of layout groups over the dynamic

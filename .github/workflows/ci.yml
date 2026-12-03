@@ -192,7 +192,7 @@ jobs:
           pip install numpy
           cargo build --release -p songcut-render --example subtitles
           cargo build --release -p songcut-studio --example export_command
-          SONGCUT_ASS_YCBCR_NONE=1 python tests/parity/subtitle_jobs.py subtitle-jobs
+          python tests/parity/subtitle_jobs.py subtitle-jobs
           python tests/parity/subtitles_compare.py subtitle-jobs/* --times 0,700,1100,1500 --dump 1.0 --max 2
         env:
           PYTHONUTF8: "1"
