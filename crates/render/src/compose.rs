@@ -117,63 +117,270 @@ pub fn overlay_rows(
     }
 }
 
-/// 流光播放器's ambient light from the half-size blurred video frame: `eq=saturation` (in YUV a
-/// linear blend towards BT.601 luma) and a bilinear scale to `width` x `height` (pixel centres
-/// aligned, like swscale), done in fixed point.
-pub fn ambient(small: &Frame, width: usize, height: usize, saturation: f64) -> Frame {
-    let (sw, sh) = (small.width, small.height);
-    // Desaturate the small frame first (linear, so the order doesn't matter).
-    let s = (saturation * 4096.0).round() as i32;
-    let mut desaturated = vec![0i32; sw * sh * 3];
-    for (out, px) in desaturated.as_chunks_mut::<3>().0.iter_mut().zip(small.data.as_chunks::<3>().0) {
-        let (r, g, b) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));
-        let luma = (r * 1225 + g * 2404 + b * 467 + 2048) >> 12; // 0.299, 0.587, 0.114
-        for c in 0..3 {
-            out[c] = (luma << 12) + s * (i32::from(px[c]) - luma); // scaled by 4096
-        }
-    }
-    // Source positions and weights (scaled by 256) for one axis.
-    let taps = |from: usize, to: usize| -> Vec<(usize, usize, i32)> {
-        (0..to)
-            .map(|i| {
-                let position = ((i as f64 + 0.5) * from as f64 / to as f64 - 0.5).clamp(0.0, (from - 1) as f64);
-                let left = position.floor() as usize;
-                let right = (left + 1).min(from - 1);
-                let weight = ((position - left as f64) * 256.0).round() as i32;
-                (left, right, weight)
-            })
-            .collect()
-    };
-    let columns = taps(sw, width);
-    let rows = taps(sh, height);
-    let mut frame = Frame::new(width, height);
-    // Horizontal pass per source row is reused by the two output rows that need it.
-    let horizontal = |row: usize| -> Vec<i32> {
-        let line = &desaturated[row * sw * 3..(row + 1) * sw * 3];
-        let mut out = vec![0i32; width * 3];
-        for (x, &(left, right, weight)) in columns.iter().enumerate() {
-            for c in 0..3 {
-                let a = i64::from(line[left * 3 + c]);
-                let b = i64::from(line[right * 3 + c]);
-                out[x * 3 + c] = ((a * i64::from(256 - weight) + b * i64::from(weight)) >> 8) as i32;
+/// Interpolation for [`resample`] (centre-aligned like swscale, edges clamped).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kernel {
+    Bilinear,
+    /// swscale's default bicubic (B = 0, C = 0.6: Keys with a = -0.6).
+    Bicubic,
+}
+
+fn kernel_weight(kernel: Kernel, x: f64) -> f64 {
+    let x = x.abs();
+    match kernel {
+        Kernel::Bilinear => (1.0 - x).max(0.0),
+        Kernel::Bicubic => {
+            let a = -0.6;
+            if x < 1.0 {
+                ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0
+            } else if x < 2.0 {
+                (((x - 5.0) * x + 8.0) * x - 4.0) * a
+            } else {
+                0.0
             }
         }
-        out
-    };
-    let mut cache: Option<(usize, Vec<i32>, usize, Vec<i32>)> = None;
-    for (y, &(top, bottom, weight)) in rows.iter().enumerate() {
-        let (upper, lower) = match &cache {
-            Some((t, upper, b, lower)) if *t == top && *b == bottom => (upper.clone(), lower.clone()),
-            _ => (horizontal(top), horizontal(bottom)),
-        };
-        let out = &mut frame.data[y * width * 3..(y + 1) * width * 3];
-        for i in 0..width * 3 {
-            let value = (i64::from(upper[i]) * i64::from(256 - weight) + i64::from(lower[i]) * i64::from(weight)) >> 8;
-            out[i] = ((value + 2048) >> 12).clamp(0, 255) as u8;
+    }
+}
+
+/// Source indices and weights of every output position along one axis.
+fn taps(kernel: Kernel, from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
+    let support: i64 = if kernel == Kernel::Bilinear { 1 } else { 2 };
+    (0..to)
+        .map(|i| {
+            let centre = (i as f64 + 0.5) * from as f64 / to as f64 - 0.5;
+            let base = centre.floor() as i64;
+            let mut found: Vec<(usize, f32)> = Vec::new();
+            let mut total = 0.0;
+            for k in (base - support + 1)..=(base + support) {
+                let weight = kernel_weight(kernel, centre - k as f64);
+                if weight == 0.0 {
+                    continue;
+                }
+                total += weight;
+                let index = k.clamp(0, from as i64 - 1) as usize;
+                match found.iter_mut().find(|(at, _)| *at == index) {
+                    Some(entry) => entry.1 += weight as f32,
+                    None => found.push((index, weight as f32)),
+                }
+            }
+            for entry in &mut found {
+                entry.1 /= total as f32;
+            }
+            found
+        })
+        .collect()
+}
+
+/// Separable resize of 3-channel pixels (any range) to `width` x `height`.
+pub fn resample(src: &[f32], sw: usize, sh: usize, width: usize, height: usize, kernel: Kernel) -> Vec<f32> {
+    let columns = taps(kernel, sw, width);
+    let rows = taps(kernel, sh, height);
+    let mut horizontal = vec![0f32; width * sh * 3];
+    for y in 0..sh {
+        let line = &src[y * sw * 3..(y + 1) * sw * 3];
+        let out = &mut horizontal[y * width * 3..(y + 1) * width * 3];
+        for (x, column) in columns.iter().enumerate() {
+            let mut sum = [0f32; 3];
+            for &(index, weight) in column {
+                for c in 0..3 {
+                    sum[c] += line[index * 3 + c] * weight;
+                }
+            }
+            out[x * 3..x * 3 + 3].copy_from_slice(&sum);
         }
-        cache = Some((top, upper, bottom, lower));
+    }
+    let mut out = vec![0f32; width * height * 3];
+    let row_len = width * 3;
+    for (y, row) in rows.iter().enumerate() {
+        let target = &mut out[y * row_len..(y + 1) * row_len];
+        for &(index, weight) in row {
+            let line = &horizontal[index * row_len..(index + 1) * row_len];
+            for (t, v) in target.iter_mut().zip(line.iter()) {
+                *t += v * weight;
+            }
+        }
+    }
+    out
+}
+
+/// A frame's pixels as floats (0-255 for rgb24, 0-65535 for rgb48le).
+pub fn to_floats(frame: &Frame) -> Vec<f32> {
+    if frame.deep {
+        frame.data.as_chunks::<2>().0.iter().map(|v| f32::from(u16::from_le_bytes(*v))).collect()
+    } else {
+        frame.data.iter().map(|&v| f32::from(v)).collect()
+    }
+}
+
+/// Floats in 0-65535 → a frame, 16-bit when `deep`, else rounded to 8 bits.
+pub fn from_floats16(width: usize, height: usize, values: &[f32], deep: bool) -> Frame {
+    if deep {
+        let mut data = Vec::with_capacity(values.len() * 2);
+        for &v in values {
+            data.extend_from_slice(&(v.round().clamp(0.0, 65535.0) as u16).to_le_bytes());
+        }
+        Frame { width, height, data, deep: true }
+    } else {
+        let data = values.iter().map(|&v| (v / 257.0).round().clamp(0.0, 255.0) as u8).collect();
+        Frame { width, height, data, deep: false }
+    }
+}
+
+/// 流光播放器's ambient light from the half-size blurred video frame: `eq=saturation` (in YUV a
+/// linear blend towards BT.601 luma) and a bilinear scale to `width` x `height`.
+pub fn ambient(small: &Frame, width: usize, height: usize, saturation: f64) -> Frame {
+    let s = (saturation * 4096.0).round() as i32;
+    let pixels: Vec<u8> = if small.deep {
+        small.data.as_chunks::<2>().0.iter().map(|v| ((u32::from(u16::from_le_bytes(*v)) + 128) / 257) as u8).collect()
+    } else {
+        small.data.clone()
+    };
+    let mut desaturated = vec![0u8; pixels.len()];
+    for (out, px) in desaturated.as_chunks_mut::<3>().0.iter_mut().zip(pixels.as_chunks::<3>().0) {
+        let (r, g, b) = (i64::from(px[0]), i64::from(px[1]), i64::from(px[2]));
+        let luma = r * 1225 + g * 2404 + b * 467; // 0.299, 0.587, 0.114 (x4096)
+        for c in 0..3 {
+            let value = (luma * 4096 + i64::from(s) * (i64::from(px[c]) * 4096 - luma) + (1 << 23)) >> 24;
+            out[c] = value.clamp(0, 255) as u8;
+        }
+    }
+    if small.width * 2 == width && small.height * 2 == height {
+        let mut frame = Frame::new(width, height);
+        upscale2x_into(&mut frame, &desaturated, small.width, small.height);
+        return frame;
+    }
+    let values: Vec<f32> = desaturated.iter().map(|&v| f32::from(v)).collect();
+    let scaled = resample(&values, small.width, small.height, width, height, Kernel::Bilinear);
+    let data = scaled.iter().map(|&v| (v + 0.5) as u8).collect(); // saturating; see upscale_field
+    Frame { width, height, data, deep: false }
+}
+
+/// Rows of 8-bit RGB upscaled 2x horizontally (values x4, weights 3/4, 1/4, edges clamped).
+fn widen2x(small: &[u8], sw: usize, sh: usize) -> Vec<Vec<u16>> {
+    (0..sh)
+        .map(|row| {
+            let line = &small[row * sw * 3..(row + 1) * sw * 3];
+            let mut out = vec![0u16; sw * 2 * 3];
+            for x in 0..sw {
+                let left = x.saturating_sub(1);
+                let right = (x + 1).min(sw - 1);
+                for c in 0..3 {
+                    let centre = u16::from(line[x * 3 + c]) * 3;
+                    out[(2 * x) * 3 + c] = centre + u16::from(line[left * 3 + c]);
+                    out[(2 * x + 1) * 3 + c] = centre + u16::from(line[right * 3 + c]);
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// Exact 2x bilinear upscale of 8-bit RGB into an 8-bit frame of twice the size.
+fn upscale2x_into(frame: &mut Frame, small: &[u8], sw: usize, sh: usize) {
+    let rows = widen2x(small, sw, sh);
+    let stride = frame.width * 3;
+    for y in 0..frame.height.min(sh * 2) {
+        let near = &rows[y / 2];
+        let far = &rows[if y % 2 == 0 { (y / 2).saturating_sub(1) } else { (y / 2 + 1).min(sh - 1) }];
+        let out = &mut frame.data[y * stride..(y + 1) * stride];
+        for ((d, &n), &f) in out.iter_mut().zip(near.iter()).zip(far.iter()) {
+            *d = ((u32::from(n) * 3 + u32::from(f) + 8) >> 4) as u8;
+        }
+    }
+}
+
+/// Exact 2x bilinear upscale of 8-bit RGB (weights 3/4, 1/4 per axis, edges clamped), each
+/// result rounded then multiplied by `shade` and rounded again (colorchannelmixer), and blended
+/// over the frame at `alpha`: 沉浸歌词's video backdrop in one pass.
+pub fn upscale2x_shade_blend(frame: &mut Frame, small: &[u8], sw: usize, sh: usize, shade: f64, alpha: u8) {
+    let shade_lut: Vec<u32> = (0..256).map(|v| (f64::from(v) * shade).round().clamp(0.0, 255.0) as u32).collect();
+    let a = u32::from(alpha);
+    let inverse = 255 - a;
+    let width = frame.width.min(sw * 2);
+    let height = frame.height.min(sh * 2);
+    let rows = widen2x(small, sw, sh);
+    let deep = frame.deep;
+    let stride = frame.width * if deep { 6 } else { 3 };
+    let mut sources = vec![0u32; width * 3];
+    for y in 0..height {
+        let near = &rows[y / 2];
+        let far = &rows[if y % 2 == 0 { (y / 2).saturating_sub(1) } else { (y / 2 + 1).min(sh - 1) }];
+        for ((source, &n), &f) in sources.iter_mut().zip(near.iter()).zip(far.iter()) {
+            *source = shade_lut[((u32::from(n) * 3 + u32::from(f) + 8) >> 4) as usize] * a;
+        }
+        let out = &mut frame.data[y * stride..(y + 1) * stride];
+        if deep {
+            for (d, &source) in out.as_chunks_mut::<2>().0.iter_mut().zip(sources.iter()) {
+                let mixed = (u32::from(u16::from_le_bytes(*d)) * inverse + source * 257 + 127) / 255;
+                *d = (mixed as u16).to_le_bytes();
+            }
+        } else {
+            for (d, &source) in out.iter_mut().zip(sources.iter()) {
+                *d = fast_div255(u32::from(*d) * inverse + source);
+            }
+        }
+    }
+}
+
+/// Bicubic upscale of a small 16-bit RGB field (0-65535 floats) straight into a frame
+/// (16-bit when `deep`, else rounded to 8 bits), without a full-size float buffer.
+pub fn upscale_field(small: &[f32], sw: usize, sh: usize, width: usize, height: usize, deep: bool) -> Frame {
+    let columns = taps(Kernel::Bicubic, sw, width);
+    let rows = taps(Kernel::Bicubic, sh, height);
+    let row_len = width * 3;
+    let mut horizontal = vec![0f32; row_len * sh];
+    for y in 0..sh {
+        let line = &small[y * sw * 3..(y + 1) * sw * 3];
+        let out = &mut horizontal[y * row_len..(y + 1) * row_len];
+        for (x, column) in columns.iter().enumerate() {
+            for &(index, weight) in column {
+                for c in 0..3 {
+                    out[x * 3 + c] += line[index * 3 + c] * weight;
+                }
+            }
+        }
+    }
+    let bytes = if deep { 6 } else { 3 };
+    let mut frame = Frame { width, height, data: vec![0; width * height * bytes], deep };
+    let mut sum = vec![0f32; row_len];
+    for (y, row) in rows.iter().enumerate() {
+        sum.fill(0.0);
+        for &(index, weight) in row {
+            let line = &horizontal[index * row_len..(index + 1) * row_len];
+            for (t, v) in sum.iter_mut().zip(line.iter()) {
+                *t += v * weight;
+            }
+        }
+        let out = &mut frame.data[y * row_len * bytes / 3..(y + 1) * row_len * bytes / 3];
+        // `as` saturates, and + 0.5 rounds the non-negative values (f32::round is a libm call
+        // without SSE4.1).
+        if deep {
+            for (d, v) in out.as_chunks_mut::<2>().0.iter_mut().zip(sum.iter()) {
+                *d = ((v + 0.5) as u16).to_le_bytes();
+            }
+        } else {
+            for (d, v) in out.iter_mut().zip(sum.iter()) {
+                *d = (v * (1.0 / 257.0) + 0.5) as u8;
+            }
+        }
     }
     frame
+}
+
+/// Blend opaque 8-bit RGB (`frame`-sized) over the frame with one alpha for every pixel.
+pub fn blend_uniform(frame: &mut Frame, rgb: &[u8], alpha: u8) {
+    let a = u32::from(alpha);
+    let inverse = 255 - a;
+    if frame.deep {
+        for (d, &s) in frame.data.as_chunks_mut::<2>().0.iter_mut().zip(rgb) {
+            let value = (u32::from(u16::from_le_bytes(*d)) * inverse + u32::from(s) * 257 * a + 127) / 255;
+            *d = (value as u16).to_le_bytes();
+        }
+    } else {
+        for (d, &s) in frame.data.iter_mut().zip(rgb) {
+            *d = fast_div255(u32::from(*d) * inverse + u32::from(s) * a);
+        }
+    }
 }
 
 /// The light layer blended towards its negative by `mask` (0 = light, 255 = dark), in place.
@@ -312,6 +519,28 @@ mod tests {
         overlay(&mut frame, &[255, 255, 255, 128], 1, 1, 0, 0);
         let red = u16::from_le_bytes([frame.data[0], frame.data[1]]);
         assert_eq!(u32::from(red), (2570 * 127 + 65535 * 128 + 127) / 255);
+    }
+
+    #[test]
+    fn resampling_keeps_flat_colours_and_centres() {
+        let flat = vec![100f32; 4 * 3 * 3];
+        for kernel in [Kernel::Bilinear, Kernel::Bicubic] {
+            let out = resample(&flat, 4, 3, 9, 7, kernel);
+            assert!(out.iter().all(|v| (v - 100.0).abs() < 1e-3), "{kernel:?}");
+        }
+        // 2x bilinear upscale of [0, 255]: 0, 63.75, 191.25, 255
+        let out = resample(&[0.0, 0.0, 0.0, 255.0, 255.0, 255.0], 2, 1, 4, 1, Kernel::Bilinear);
+        let reds: Vec<f32> = out.iter().step_by(3).copied().collect();
+        assert_eq!(reds, vec![0.0, 63.75, 191.25, 255.0]);
+    }
+
+    #[test]
+    fn ambient_desaturates_and_doubles() {
+        let small = Frame { width: 1, height: 1, data: vec![255, 0, 0], deep: false };
+        let big = ambient(&small, 2, 2, 0.75);
+        // luma 76.245; 76.245 + 0.75 * (255 - 76.245) = 210.3, 76.245 * 0.25 = 19.06
+        assert_eq!(&big.data[..3], &[210, 19, 19]);
+        assert!(big.data.as_chunks::<3>().0.iter().all(|px| *px == [210, 19, 19]));
     }
 
     #[test]

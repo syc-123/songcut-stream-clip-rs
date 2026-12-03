@@ -11,6 +11,7 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use songcut_core::themes::portrait;
 use songcut_core::{canvas_size, py, theme_of, vinyl_seconds_per_turn};
 use songcut_render::compose::{self, Frame};
 use songcut_render::image::{Filter, Image};
@@ -39,13 +40,12 @@ pub enum Step {
     },
 }
 
-/// FFmpeg decoding the moving inputs: each raw frame is the base (when `base`) with the cover's
-/// pixels (`cover` = width, height) stacked below it.
+/// FFmpeg decoding the moving inputs: each raw frame stacks the parts (named outputs of the
+/// phase 1 graph, each padded to the widest), top to bottom.
 pub struct Decoder {
     pub command: Vec<String>,
-    /// Size of the base in the stream (smaller than the canvas for the ambient light).
-    pub base: Option<(usize, usize)>,
-    pub cover: Option<(usize, usize)>,
+    /// (role, width, height): "base", "backdrop" or "cover".
+    pub parts: Vec<(&'static str, usize, usize)>,
     /// Frames come as rgb48le.
     pub deep: bool,
 }
@@ -54,7 +54,30 @@ pub struct Decoder {
 #[derive(Default)]
 pub struct Inputs {
     pub base: Option<Frame>,
+    pub backdrop: Option<Frame>,
     pub cover: Option<Vec<u8>>,
+}
+
+/// How a frame's base is made.
+pub enum Build {
+    /// The still background, or the decoded base as is.
+    Direct,
+    /// 流光播放器's video ambient light: the half-size blurred frame scaled up, desaturated and
+    /// covered by the background layer.
+    Ambient(Image),
+    /// 沉浸歌词's colour field: the small field scaled up (bicubic), then the backdrop.
+    Fluid(Backdrop),
+}
+
+pub enum Backdrop {
+    None,
+    /// The still backdrop layer.
+    Still(Image),
+    /// The video, half size and blurred: scaled up, shaded, laid at the given alpha.
+    Video {
+        shade: f64,
+        alpha: u8,
+    },
 }
 
 pub struct Plan {
@@ -69,9 +92,9 @@ pub struct Plan {
     pub deep: bool,
     /// x264 settings (export::video_codec_args).
     pub codec: Vec<String>,
-    /// 流光播放器's video ambient light: the decoded base is half size, to be scaled up,
-    /// desaturated and covered by this background layer.
-    pub ambient: Option<Image>,
+    pub build: Build,
+    /// Scaled-up colour fields, by the small field's hash (shared by the workers).
+    pub fields: Mutex<Vec<(u64, Arc<Frame>)>>,
 }
 
 fn load_png(path: &Path) -> Result<Image, String> {
@@ -326,46 +349,83 @@ pub fn plan(job: &ExportJob, assets: &Assets, fps: u32) -> Result<Plan, String> 
     let dynamic_base =
         job.background.is_some() || (theme == "flow-player" && job.use_video) || assets.immersive.is_some();
     let video_cover = assets.dynamic_cover && job.use_video;
-    let mut ambient = None;
+    let mut build = Build::Direct;
     let decoder = if dynamic_base || video_cover {
         let mut full = export::build_command(job, Path::new("ffmpeg"), fps, assets, export::export_threads());
-        let cover = video_cover.then(|| {
-            let ((_, _, width, height), _) = assets.cover_box.unwrap_or(((0, 0, 2, 2), 0));
-            (width.max(1) as usize, height.max(1) as usize)
-        });
-        // 流光播放器 + video: FFmpeg stops at the blurred half-size ambient light; songcut scales
-        // it up, desaturates it and lays the background over it, on all cores.
-        let mut base_label = "base0";
-        let mut base_size = (canvas_w as usize, canvas_h as usize);
+        let at = full.iter().position(|arg| arg == "-filter_complex").ok_or("无法生成解码命令")?;
+        let mut parts: Vec<(&'static str, &'static str, usize, usize)> = Vec::new(); // role, label, size
+        let mut raw = if deep { "rgb48le" } else { "rgb24" };
         if theme == "flow-player" && job.use_video && job.background.is_none() {
+            // FFmpeg stops at the blurred half-size ambient light; songcut scales it up,
+            // desaturates it and lays the background over it, on all cores.
             let suffix = ",scale=1920:1080:flags=bilinear,eq=saturation=0.75[ambient]";
-            if let Some(at) = full.iter().position(|arg| arg == "-filter_complex") {
-                if full[at + 1].contains(suffix) {
-                    full[at + 1] = full[at + 1].replace(suffix, "[ambient_small]");
-                    base_label = "ambient_small";
-                    base_size = (960, 540);
-                    ambient = Some(background.clone());
-                }
+            if full[at + 1].contains(suffix) {
+                full[at + 1] = full[at + 1].replace(suffix, "[ambient_small]");
+                parts.push(("base", "ambient_small", 960, 540));
+                build = Build::Ambient(background.clone());
+            }
+        } else if let (Some(settings), true) = (assets.immersive.as_ref(), job.background.is_none()) {
+            // The colour field stays small (FLUID_SIZE, 16 bits) in FFmpeg; songcut scales it up.
+            let (fw, fh) = portrait::FLUID_SIZE;
+            let output = if deep { "format=yuv444p10le" } else { "format=yuv444p,format=rgba" };
+            let field = format!(",scale={canvas_w}:{canvas_h}:flags=bicubic,{output},fps={fps}[field]");
+            if full[at + 1].contains(&field) {
+                full[at + 1] = full[at + 1].replace(&field, &format!(",fps={fps}[field_small]"));
+                parts.push(("base", "field_small", fw as usize, fh as usize));
+                raw = "rgb48le";
+                let backdrop = if settings.video_backdrop {
+                    let (half_w, half_h) = (canvas_w / 2, canvas_h / 2);
+                    let shade = py::repr_float(portrait::FLUID_SHADE);
+                    let suffix = format!(
+                        "scale={canvas_w}:{canvas_h}:flags=bilinear,format=rgba,colorchannelmixer=rr={shade}:gg={shade}:bb={shade}:aa=0.45[backdrop]"
+                    );
+                    let graph = &mut full[at + 1];
+                    match graph.find(&suffix) {
+                        Some(found) => {
+                            // Drop the "," before the scale too.
+                            let start = graph[..found].rfind(',').map_or(found, |comma| comma + 1);
+                            let start = if graph[..found].ends_with(',') { found - 1 } else { start };
+                            graph.replace_range(start..found + suffix.len(), "[backdrop_small]");
+                            parts.push(("backdrop", "backdrop_small", half_w as usize, half_h as usize));
+                            Backdrop::Video { shade: portrait::FLUID_SHADE, alpha: (0.45f64 * 255.0).round() as u8 }
+                        }
+                        None => return Err("无法生成解码命令".into()),
+                    }
+                } else if settings.backdrop {
+                    Backdrop::Still(background.clone())
+                } else {
+                    Backdrop::None
+                };
+                build = Build::Fluid(backdrop);
             }
         }
-        let raw = if deep { "rgb48le" } else { "rgb24" };
-        let (wanted, tail): (Vec<&str>, String) = match (dynamic_base, cover) {
-            (true, Some((cw, ch))) => {
-                let width = base_size.0.max(cw);
-                (
-                    vec![base_label, "cover_pixels"],
-                    format!(
-                        "[{base_label}]format={raw},pad={width}:{}:0:0:black[songcut_base];[cover_pixels]format={raw},pad={width}:{ch}:0:0:black[songcut_cover];[songcut_base][songcut_cover]vstack=inputs=2[out]",
-                        base_size.1
-                    ),
-                )
-            }
-            (true, None) => (vec![base_label], format!("[{base_label}]format={raw}[out]")),
-            (false, _) => (vec!["cover_pixels"], format!("[cover_pixels]format={raw}[out]")),
-        };
-        let mut command = decoder_command(&full, &wanted, &tail, fps, job.duration, raw).ok_or("无法生成解码命令")?;
+        if parts.is_empty() && dynamic_base {
+            parts.push(("base", "base0", canvas_w as usize, canvas_h as usize));
+        }
+        if video_cover {
+            let ((_, _, width, height), _) = assets.cover_box.unwrap_or(((0, 0, 2, 2), 0));
+            parts.push(("cover", "cover_pixels", width.max(1) as usize, height.max(1) as usize));
+        }
+        let width = parts.iter().map(|part| part.2).max().unwrap_or(1);
+        let mut tail: Vec<String> = Vec::new();
+        for (index, (_, label, _, height)) in parts.iter().enumerate() {
+            tail.push(format!("[{label}]format={raw},pad={width}:{height}:0:0:black[songcut_{index}]"));
+        }
+        let stacked: String = (0..parts.len()).map(|index| format!("[songcut_{index}]")).collect();
+        tail.push(if parts.len() > 1 {
+            format!("{stacked}vstack=inputs={}[out]", parts.len())
+        } else {
+            format!("{stacked}null[out]")
+        });
+        let wanted: Vec<&str> = parts.iter().map(|part| part.1).collect();
+        let mut command =
+            decoder_command(&full, &wanted, &tail.join(";"), fps, job.duration, raw).ok_or("无法生成解码命令")?;
         command[0] = String::new(); // the caller's FFmpeg
-        Some(Decoder { command, base: dynamic_base.then_some(base_size), cover, deep })
+        Some(Decoder {
+            command,
+            parts: parts.iter().map(|(role, _, w, h)| (*role, *w, *h)).collect(),
+            deep: raw == "rgb48le",
+        })
     } else {
         None
     };
@@ -379,7 +439,8 @@ pub fn plan(job: &ExportJob, assets: &Assets, fps: u32) -> Result<Plan, String> 
         decoder,
         deep,
         codec: export::video_codec_args(assets),
-        ambient,
+        build,
+        fields: Mutex::new(Vec::new()),
     })
 }
 
@@ -400,8 +461,8 @@ pub struct Scratch {
 impl Plan {
     /// Frame `n` (time n / fps) over the decoded `inputs`.
     pub fn render(&self, n: usize, inputs: &Inputs, scratch: &mut Scratch) -> Frame {
-        let mut frame = match (&inputs.base, &self.ambient) {
-            (Some(small), Some(background)) => {
+        let mut frame = match (&inputs.base, &self.build) {
+            (Some(small), Build::Ambient(background)) => {
                 let mut frame = compose::ambient(small, self.width, self.height, 0.75);
                 compose::overlay(
                     &mut frame,
@@ -413,7 +474,97 @@ impl Plan {
                 );
                 frame
             }
-            (Some(base), None) => base.clone(),
+            (Some(field), Build::Fluid(backdrop)) => {
+                // The field changes 15 times a second: scale each one up once.
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    field.data.hash(&mut hasher);
+                    hasher.finish()
+                };
+                let cached = self
+                    .fields
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, f)| f.clone());
+                let big = match cached {
+                    Some(found) => found,
+                    None => {
+                        let values = compose::to_floats(field);
+                        let scale = if field.deep { 1.0 } else { 257.0 };
+                        let values: Vec<f32> = values.iter().map(|v| v * scale).collect();
+                        let made = Arc::new(compose::upscale_field(
+                            &values,
+                            field.width,
+                            field.height,
+                            self.width,
+                            self.height,
+                            self.deep,
+                        ));
+                        let mut fields = self.fields.lock().unwrap_or_else(|e| e.into_inner());
+                        fields.push((key, made.clone()));
+                        let excess = fields.len().saturating_sub(16);
+                        fields.drain(..excess);
+                        made
+                    }
+                };
+                let mut frame = (*big).clone();
+                match (backdrop, &inputs.backdrop) {
+                    (Backdrop::Still(image), _) => {
+                        compose::overlay(&mut frame, &image.data, image.width as usize, image.height as usize, 0, 0)
+                    }
+                    (Backdrop::Video { shade, alpha }, Some(small)) => {
+                        let pixels: Vec<u8> = if small.deep {
+                            small
+                                .data
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|v| ((u32::from(u16::from_le_bytes(*v)) + 128) / 257) as u8)
+                                .collect()
+                        } else {
+                            small.data.clone()
+                        };
+                        if small.width * 2 == self.width && small.height * 2 == self.height {
+                            compose::upscale2x_shade_blend(
+                                &mut frame,
+                                &pixels,
+                                small.width,
+                                small.height,
+                                *shade,
+                                *alpha,
+                            );
+                        } else {
+                            let values: Vec<f32> = pixels.iter().map(|&v| f32::from(v)).collect();
+                            let big = compose::resample(
+                                &values,
+                                small.width,
+                                small.height,
+                                self.width,
+                                self.height,
+                                compose::Kernel::Bilinear,
+                            );
+                            // colorchannelmixer rounds after scaling each channel.
+                            let shaded: Vec<u8> = big
+                                .iter()
+                                .map(|v| ((v.round() as f64) * shade).round().clamp(0.0, 255.0) as u8)
+                                .collect();
+                            compose::blend_uniform(&mut frame, &shaded, *alpha);
+                        }
+                    }
+                    _ => {}
+                }
+                frame
+            }
+            (Some(base), _) => {
+                if self.deep {
+                    base.to_deep()
+                } else {
+                    base.clone()
+                }
+            }
             _ => self.base.clone(),
         };
         let fps = self.fps;
@@ -551,49 +702,46 @@ fn split_inputs(plan: &Plan, decoder: &Decoder, raw: &[u8]) -> Inputs {
     let _ = plan;
     let bytes = if decoder.deep { 6 } else { 3 };
     let stride = stack_width(decoder) * bytes;
-    let base_rows = decoder.base.map_or(0, |(_, h)| h);
-    let base = decoder.base.map(|(w, h)| {
+    let mut inputs = Inputs::default();
+    let mut top = 0;
+    for &(role, w, h) in &decoder.parts {
         let mut data = Vec::with_capacity(w * h * bytes);
-        for row in 0..h {
+        for row in top..top + h {
             data.extend_from_slice(&raw[row * stride..row * stride + w * bytes]);
         }
-        Frame { width: w, height: h, data, deep: decoder.deep }
-    });
-    let cover = decoder.cover.map(|(cw, ch)| {
-        let rest = &raw[base_rows * stride..];
-        let mut pixels = Vec::with_capacity(cw * ch * 3);
-        for row in 0..ch {
-            let line = &rest[row * stride..row * stride + cw * bytes];
-            if decoder.deep {
-                // 16 → 8 bits, rounded (the cover is cut and blended in 8 bits).
-                pixels.extend(
-                    line.as_chunks::<2>().0.iter().map(|v| ((u32::from(u16::from_le_bytes(*v)) + 128) / 257) as u8),
-                );
-            } else {
-                pixels.extend_from_slice(line);
+        top += h;
+        let part = Frame { width: w, height: h, data, deep: decoder.deep };
+        match role {
+            "cover" => {
+                // The cover is cut and blended in 8 bits.
+                inputs.cover = Some(if part.deep {
+                    part.data
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|v| ((u32::from(u16::from_le_bytes(*v)) + 128) / 257) as u8)
+                        .collect()
+                } else {
+                    part.data
+                });
             }
+            "backdrop" => inputs.backdrop = Some(part),
+            _ => inputs.base = Some(part),
         }
-        pixels
-    });
-    Inputs { base, cover }
+    }
+    inputs
 }
 
-/// Width of the decoder's frames (base and cover stacked, padded to the wider one).
+/// Width of the decoder's frames (the parts padded to the widest).
 fn stack_width(decoder: &Decoder) -> usize {
-    match (decoder.base, decoder.cover) {
-        (Some((bw, _)), Some((cw, _))) => bw.max(cw),
-        (Some((bw, _)), None) => bw,
-        (None, Some((cw, _))) => cw,
-        (None, None) => 0,
-    }
+    decoder.parts.iter().map(|part| part.1).max().unwrap_or(0)
 }
 
 /// Bytes of one raw decoder frame.
 fn decoder_frame_len(plan: &Plan, decoder: &Decoder) -> usize {
     let _ = plan;
     let bytes = if decoder.deep { 6 } else { 3 };
-    let rows = decoder.base.map_or(0, |(_, h)| h) + decoder.cover.map_or(0, |(_, h)| h);
-    stack_width(decoder) * rows * bytes
+    stack_width(decoder) * decoder.parts.iter().map(|part| part.2).sum::<usize>() * bytes
 }
 
 /// Render every frame on `workers` threads and write them in order to `sink`; `source` is the
