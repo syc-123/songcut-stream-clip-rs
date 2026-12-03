@@ -30,7 +30,7 @@ fn main() {
     for n in &args[5..] {
         let n: usize = n.parse().unwrap();
         let started = std::time::Instant::now();
-        let frame = plan.render(n, &mut scratch);
+        let frame = plan.render(n, &frames::Inputs::default(), &mut scratch);
         eprintln!("frame {n}: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         let file = std::fs::File::create(format!("{}-{n}.png", args[4])).unwrap();
         let encoder = image::codecs::png::PngEncoder::new(std::io::BufWriter::new(file));

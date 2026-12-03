@@ -8,7 +8,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use songcut_core::{canvas_size, py, theme_of, vinyl_seconds_per_turn};
@@ -25,7 +25,33 @@ pub enum Step {
     /// An ASS overlay drawn by songcut's subtitle renderer; scaled when the element is resized.
     Subtitles { script: Script, size: (u32, u32), x: i64, y: i64, adaptive: Option<Vec<u8>> },
     /// The cover, turning like a record (`period` seconds a turn) or still, cut by its mask.
+    /// `rgb` is empty when the pixels come from the decoder (the source video).
     Cover { rgb: Vec<u8>, mask: Vec<u8>, width: usize, height: usize, period: f64, size: (u32, u32), x: i64, y: i64 },
+    /// 沉浸歌词's other lines: drawn at half size, feathered by the lyric area's mask, scaled up.
+    Dim {
+        script: Script,
+        half: (usize, usize),
+        crop: (usize, usize, usize, usize),
+        mask: Vec<u8>,
+        size: (u32, u32),
+        x: i64,
+        y: i64,
+    },
+}
+
+/// FFmpeg decoding the moving inputs: each raw frame is the base (when `base`) with the cover's
+/// pixels (`cover` = width, height) stacked below it.
+pub struct Decoder {
+    pub command: Vec<String>,
+    pub base: bool,
+    pub cover: Option<(usize, usize)>,
+}
+
+/// What one decoded frame brings.
+#[derive(Default)]
+pub struct Inputs {
+    pub base: Option<Frame>,
+    pub cover: Option<Vec<u8>>,
 }
 
 pub struct Plan {
@@ -35,6 +61,7 @@ pub struct Plan {
     pub frames: usize,
     pub base: Frame,
     pub steps: Vec<Step>,
+    pub decoder: Option<Decoder>,
 }
 
 fn load_png(path: &Path) -> Result<Image, String> {
@@ -56,8 +83,95 @@ pub fn supported(job: &ExportJob, assets: &Assets) -> bool {
     if std::env::var("SONGCUT_RENDERER").as_deref() == Ok("ffmpeg") {
         return false;
     }
-    let theme = theme_of(&job.project);
-    !(job.use_video || job.background.is_some() || theme == "immersive-lyrics" || assets.immersive.is_some())
+    let _ = job;
+    // 10-bit 沉浸歌词 composites in 10 bits in the filter graph; songcut draws in 8.
+    !assets.immersive.as_ref().is_some_and(|settings| settings.ten_bit)
+}
+
+/// A filter graph chain split into its input and output labels.
+struct Chain {
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+    text: String,
+}
+
+fn chain(text: &str) -> Chain {
+    let mut inputs = Vec::new();
+    let mut rest = text;
+    while let Some(after) = rest.strip_prefix('[') {
+        let Some(end) = after.find(']') else { break };
+        inputs.push(after[..end].to_string());
+        rest = &after[end + 1..];
+    }
+    let mut outputs = Vec::new();
+    let mut body = rest;
+    while body.ends_with(']') {
+        let Some(start) = body.rfind('[') else { break };
+        outputs.insert(0, body[start + 1..body.len() - 1].to_string());
+        body = &body[..start];
+    }
+    Chain { inputs, outputs, text: text.to_string() }
+}
+
+/// Split a filter graph at the ';' between chains (not inside quoted geq expressions).
+fn split_graph(graph: &str) -> Vec<String> {
+    let mut chains = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for char in graph.chars() {
+        match char {
+            '\'' => {
+                quoted = !quoted;
+                current.push(char);
+            }
+            ';' if !quoted => chains.push(std::mem::take(&mut current)),
+            _ => current.push(char),
+        }
+    }
+    chains.push(current);
+    chains
+}
+
+/// The decoder: phase 1's command cut down to the chains producing `wanted`, written out as raw
+/// RGB frames on stdout.
+fn decoder_command(full: &[String], wanted: &[&str], tail: &str, fps: u32, duration: f64) -> Option<Vec<String>> {
+    let at = full.iter().position(|arg| arg == "-filter_complex")?;
+    let chains: Vec<Chain> = split_graph(&full[at + 1]).iter().map(|text| chain(text)).collect();
+    let mut needed: Vec<String> = wanted.iter().map(|w| w.to_string()).collect();
+    let mut keep = vec![false; chains.len()];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (index, item) in chains.iter().enumerate() {
+            if !keep[index] && item.outputs.iter().any(|out| needed.contains(out)) {
+                keep[index] = true;
+                changed = true;
+                for input in &item.inputs {
+                    if !input.contains(':') && !needed.contains(input) {
+                        needed.push(input.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut graph: Vec<String> = chains.iter().zip(&keep).filter(|(_, k)| **k).map(|(c, _)| c.text.clone()).collect();
+    // A split feeding a chain we dropped would stall: give unused split outputs a null sink.
+    for item in chains.iter().zip(&keep).filter(|(_, k)| **k).map(|(c, _)| c) {
+        for out in &item.outputs {
+            if !needed.contains(out) && !wanted.contains(&out.as_str()) {
+                graph.push(format!("[{out}]nullsink"));
+            }
+        }
+    }
+    graph.push(tail.to_string());
+    let mut command: Vec<String> = full[..at].to_vec();
+    command.extend(["-filter_complex".to_string(), graph.join(";"), "-map".to_string(), "[out]".to_string()]);
+    command.extend(["-an", "-r"].map(String::from));
+    command.push(fps.to_string());
+    command.push("-t".into());
+    command.push(format!("{duration:.6}"));
+    command.extend(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"].map(String::from));
+    Some(command)
 }
 
 /// Frames in a `duration`-second export at `fps` (trim keeps frames with pts < duration).
@@ -98,8 +212,12 @@ pub fn plan(job: &ExportJob, assets: &Assets, fps: u32) -> Result<Plan, String> 
         let key = *key;
         if key == "cover" && assets.dynamic_cover {
             let ((x, y, width, height), _) = assets.cover_box.unwrap_or(((0, 0, 2, 2), 0));
-            let source = load_png(&path.join("layout-cover-source.png"))?;
-            let rgb: Vec<u8> = source.data.chunks_exact(4).flat_map(|px| [px[0], px[1], px[2]]).collect();
+            let rgb: Vec<u8> = if job.use_video {
+                Vec::new()
+            } else {
+                let source = load_png(&path.join("layout-cover-source.png"))?;
+                source.data.chunks_exact(4).flat_map(|px| [px[0], px[1], px[2]]).collect()
+            };
             let (mw, mh, mask) = load_gray(&path.join("layout-cover-mask.png"))?;
             let spec = layout.spec("cover");
             let (bx, by) = (spec["x"].as_f64().unwrap_or(0.0), spec["y"].as_f64().unwrap_or(0.0));
@@ -128,6 +246,43 @@ pub fn plan(job: &ExportJob, assets: &Assets, fps: u32) -> Result<Plan, String> 
                 adaptive: if assets.adaptive_groups.iter().any(|g| g == key) { contrast(key) } else { None },
             });
         }
+        if let (true, Some(settings)) = (key == "lyrics", assets.immersive.as_ref()) {
+            // Same geometry as build_command's dim layer.
+            let spec = layout.spec("lyrics");
+            let (sx, sy) = (spec["x"].as_f64().unwrap_or(0.0), spec["y"].as_f64().unwrap_or(0.0));
+            let scale = transform.scale;
+            let (bx, by, bw, bh) = settings.lyrics_box;
+            let half = |value: py::Num| value.f().div_euclid(2.0) as i64;
+            let half_up = |value: py::Num| (-((-value.f()).div_euclid(2.0))) as i64;
+            let (hw, hh) = (i64::from(canvas_w / 2), i64::from(canvas_h / 2));
+            let left = half(bx).max(0);
+            let top = half(by).max(0);
+            let right = hw.min(half_up(bx + bw));
+            let bottom = hh.min(half_up(by + bh));
+            let (crop_w, crop_h) = ((right - left).max(2), (bottom - top).max(2));
+            let (mw, mh, full_mask) = load_gray(&path.join("layout-lyrics-mask.png"))?;
+            // scale=W/2:H/2:flags=area of a mask that only varies by row: average row pairs.
+            let mut mask = vec![0u8; (crop_w * crop_h) as usize];
+            for row in 0..crop_h {
+                let y = (top + row) as usize;
+                let value = |r: usize| u32::from(full_mask[(r.min(mh - 1)) * mw]);
+                let averaged = (value(2 * y) + value(2 * y + 1)).div_ceil(2) as u8;
+                mask[(row * crop_w) as usize..((row + 1) * crop_w) as usize].fill(averaged);
+            }
+            let text = std::fs::read_to_string(path.join("layout-lyrics-dim.ass")).map_err(|e| e.to_string())?;
+            steps.push(Step::Dim {
+                script: Script::parse(&text),
+                half: (hw as usize, hh as usize),
+                crop: (left as usize, top as usize, crop_w as usize, crop_h as usize),
+                mask,
+                size: (
+                    round(crop_w as f64 * 2.0 * scale).max(2) as u32,
+                    round(crop_h as f64 * 2.0 * scale).max(2) as u32,
+                ),
+                x: round(sx + transform.x + ((left * 2) as f64 - sx) * scale),
+                y: round(sy + transform.y + ((top * 2) as f64 - sy) * scale),
+            });
+        }
         if key == "lyrics" || key == "progress" {
             let text = std::fs::read_to_string(path.join(format!("layout-{key}.ass"))).map_err(|e| e.to_string())?;
             let spec = layout.spec(key);
@@ -145,6 +300,38 @@ pub fn plan(job: &ExportJob, assets: &Assets, fps: u32) -> Result<Plan, String> 
             });
         }
     }
+    // The moving inputs come from FFmpeg: the base (dynamic background, the source video's
+    // ambient light, 沉浸歌词's colour field) and the cover's video pixels.
+    let dynamic_base =
+        job.background.is_some() || (theme == "flow-player" && job.use_video) || assets.immersive.is_some();
+    let video_cover = assets.dynamic_cover && job.use_video;
+    let decoder = if dynamic_base || video_cover {
+        let full = export::build_command(job, Path::new("ffmpeg"), fps, assets, export::export_threads());
+        let cover = video_cover.then(|| {
+            let ((_, _, width, height), _) = assets.cover_box.unwrap_or(((0, 0, 2, 2), 0));
+            (width.max(1) as usize, height.max(1) as usize)
+        });
+        let (wanted, tail): (Vec<&str>, String) = match (dynamic_base, cover) {
+            (true, Some((cw, ch))) => {
+                if cw > canvas_w as usize {
+                    return Err("封面比画面还宽".into());
+                }
+                (
+                    vec!["base0", "cover_pixels"],
+                    format!(
+                        "[base0]format=rgb24[songcut_base];[cover_pixels]format=rgb24,pad={canvas_w}:{ch}:0:0:black[songcut_cover];[songcut_base][songcut_cover]vstack=inputs=2[out]"
+                    ),
+                )
+            }
+            (true, None) => (vec!["base0"], "[base0]format=rgb24[out]".into()),
+            (false, _) => (vec!["cover_pixels"], "[cover_pixels]format=rgb24[out]".into()),
+        };
+        let mut command = decoder_command(&full, &wanted, &tail, fps, job.duration).ok_or("无法生成解码命令")?;
+        command[0] = String::new(); // the caller's FFmpeg
+        Some(Decoder { command, base: dynamic_base, cover })
+    } else {
+        None
+    };
     Ok(Plan {
         width: canvas_w as usize,
         height: canvas_h as usize,
@@ -152,6 +339,7 @@ pub fn plan(job: &ExportJob, assets: &Assets, fps: u32) -> Result<Plan, String> 
         frames: frame_count(job.duration, fps),
         base,
         steps,
+        decoder,
     })
 }
 
@@ -166,12 +354,13 @@ fn contrast_at(values: &[u8], n: usize, fps: u32) -> u8 {
 pub struct Scratch {
     caches: Vec<Cache>,
     canvas: Option<Canvas>,
+    half: Option<Canvas>,
 }
 
 impl Plan {
-    /// Frame `n` (time n / fps).
-    pub fn render(&self, n: usize, scratch: &mut Scratch) -> Frame {
-        let mut frame = self.base.clone();
+    /// Frame `n` (time n / fps) over the decoded `inputs`.
+    pub fn render(&self, n: usize, inputs: &Inputs, scratch: &mut Scratch) -> Frame {
+        let mut frame = inputs.base.clone().unwrap_or_else(|| self.base.clone());
         let fps = self.fps;
         // FFmpeg's frame time: pts * av_q2d(1/fps), and whole milliseconds for libass.
         let seconds = n as f64 * (1.0 / f64::from(fps));
@@ -212,7 +401,47 @@ impl Plan {
                     }
                     compose::overlay(&mut frame, &layer, lw, lh, lx, ly);
                 }
+                Step::Dim { script, half, crop, mask, size, x, y } => {
+                    if scratch.caches.len() <= subtitles {
+                        scratch.caches.push(Cache::default());
+                    }
+                    let canvas = scratch.half.get_or_insert_with(|| Canvas::new(half.0, half.1));
+                    canvas.clear();
+                    script.render(millis, &mut scratch.caches[subtitles], canvas);
+                    subtitles += 1;
+                    if canvas.dirty().is_none() {
+                        continue;
+                    }
+                    let (left, top, cw, ch) = *crop;
+                    // Phase 1: colours and alpha drawn on black, alpha × mask (blend multiply,
+                    // truncating), then unpremultiply by the new alpha (truncating, max 255).
+                    let mut layer = vec![0u8; cw * ch * 4];
+                    for row in 0..ch {
+                        for col in 0..cw {
+                            let px = &canvas.data[((top + row) * canvas.width + left + col) * 4..][..4];
+                            let alpha = u32::from(px[3]) * u32::from(mask[row * cw + col]) / 255;
+                            let out = &mut layer[(row * cw + col) * 4..][..4];
+                            out[3] = alpha as u8;
+                            for c in 0..3 {
+                                let premultiplied = u32::from(px[c]);
+                                out[c] = if alpha > 0 && alpha < 255 {
+                                    (premultiplied * 255 / alpha).min(255) as u8
+                                } else {
+                                    premultiplied as u8
+                                };
+                            }
+                        }
+                    }
+                    let image =
+                        Image::from_rgba(cw as u32, ch as u32, layer).resize(size.0, size.1, Filter::Bilinear, None);
+                    compose::overlay(&mut frame, &image.data, size.0 as usize, size.1 as usize, *x, *y);
+                }
                 Step::Cover { rgb, mask, width, height, period, size, x, y } => {
+                    let rgb = match (&inputs.cover, rgb.is_empty()) {
+                        (Some(pixels), true) => pixels,
+                        (None, true) => continue,
+                        _ => rgb,
+                    };
                     let pixels = if *period != 0.0 {
                         // rotate=2*PI*t/period, evaluated left to right like av_expr.
                         let angle = 2.0 * std::f64::consts::PI * seconds / period;
@@ -259,35 +488,90 @@ pub fn encoder_command(job: &ExportJob, ffmpeg: &Path, plan: &Plan, threads: usi
     cmd
 }
 
-/// Render every frame on `workers` threads and write them in order to `sink`. Stops early
-/// (returns Ok) when `stop` is set or the sink closes.
-pub fn render_all(plan: &Plan, workers: usize, sink: &mut dyn Write, stop: &AtomicBool) -> std::io::Result<()> {
-    let next = AtomicUsize::new(0);
+/// Split one raw decoder frame into the base and the cover pixels.
+fn split_inputs(plan: &Plan, decoder: &Decoder, raw: &[u8]) -> Inputs {
+    let base_len = if decoder.base { plan.width * plan.height * 3 } else { 0 };
+    let base = decoder.base.then(|| Frame { width: plan.width, height: plan.height, data: raw[..base_len].to_vec() });
+    let cover = decoder.cover.map(|(cw, ch)| {
+        let rest = &raw[base_len..];
+        let stride = if decoder.base { plan.width * 3 } else { cw * 3 };
+        let mut pixels = Vec::with_capacity(cw * ch * 3);
+        for row in 0..ch {
+            pixels.extend_from_slice(&rest[row * stride..row * stride + cw * 3]);
+        }
+        pixels
+    });
+    Inputs { base, cover }
+}
+
+/// Bytes of one raw decoder frame.
+fn decoder_frame_len(plan: &Plan, decoder: &Decoder) -> usize {
+    let base = if decoder.base { plan.width * plan.height * 3 } else { 0 };
+    let cover = match decoder.cover {
+        Some((_, ch)) if decoder.base => plan.width * ch * 3,
+        Some((cw, ch)) => cw * ch * 3,
+        None => 0,
+    };
+    base + cover
+}
+
+/// Render every frame on `workers` threads and write them in order to `sink`; `source` is the
+/// decoder's stdout when the plan has one. Stops early when `stop` is set or the sink closes.
+pub fn render_all(
+    plan: &Plan,
+    workers: usize,
+    sink: &mut dyn Write,
+    stop: &AtomicBool,
+    source: Option<&mut (dyn std::io::Read + Send)>,
+) -> std::io::Result<()> {
+    let window = workers * 2 + 2;
+    let (send, receive) = std::sync::mpsc::sync_channel::<(usize, Arc<Inputs>)>(window);
+    let receive = Mutex::new(receive);
     let done: Mutex<std::collections::BTreeMap<usize, Frame>> = Mutex::new(Default::default());
     let ready = std::sync::Condvar::new();
-    let window = workers * 2 + 2;
-    let written = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
+    let finished = AtomicBool::new(false);
+    let no_input = AtomicBool::new(false);
     std::thread::scope(|scope| -> std::io::Result<()> {
+        // The producer: decoded inputs (or nothing) for each frame, in order.
+        let finished_ref = &finished;
+        let no_input = &no_input;
+        scope.spawn(move || {
+            let mut source = source;
+            let mut last = Arc::new(Inputs::default());
+            let mut raw = plan.decoder.as_ref().map(|decoder| vec![0u8; decoder_frame_len(plan, decoder)]);
+            let mut ended = false;
+            for n in 0..plan.frames {
+                if stop.load(Ordering::Relaxed) || finished_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let (Some(decoder), Some(buffer), Some(reader), false) =
+                    (plan.decoder.as_ref(), raw.as_mut(), source.as_mut(), ended)
+                {
+                    // A source that ends early repeats its last frame (eof_action=repeat).
+                    if reader.read_exact(buffer).is_ok() {
+                        last = Arc::new(split_inputs(plan, decoder, buffer));
+                    } else if n == 0 {
+                        no_input.store(true, Ordering::Relaxed);
+                        break;
+                    } else {
+                        ended = true;
+                    }
+                }
+                if send.send((n, last.clone())).is_err() {
+                    break;
+                }
+            }
+        });
         for _ in 0..workers.max(1) {
             scope.spawn(|| {
                 let mut scratch = Scratch::default();
                 loop {
-                    if stop.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed) {
+                    let item = receive.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok((n, inputs)) = item else { break };
+                    if stop.load(Ordering::Relaxed) || finished.load(Ordering::Relaxed) {
                         break;
                     }
-                    // Don't run too far ahead of the writer.
-                    while next.load(Ordering::Relaxed) >= written.load(Ordering::Relaxed) + window {
-                        if stop.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
-                    let n = next.fetch_add(1, Ordering::Relaxed);
-                    if n >= plan.frames {
-                        break;
-                    }
-                    let frame = plan.render(n, &mut scratch);
+                    let frame = plan.render(n, &inputs, &mut scratch);
                     done.lock().unwrap_or_else(|e| e.into_inner()).insert(n, frame);
                     ready.notify_all();
                 }
@@ -301,7 +585,7 @@ pub fn render_all(plan: &Plan, workers: usize, sink: &mut dyn Write, stop: &Atom
                     if let Some(frame) = queue.remove(&n) {
                         break Some(frame);
                     }
-                    if stop.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) || no_input.load(Ordering::Relaxed) {
                         break None;
                     }
                     queue = ready
@@ -312,13 +596,16 @@ pub fn render_all(plan: &Plan, workers: usize, sink: &mut dyn Write, stop: &Atom
             };
             let Some(frame) = frame else { break };
             if let Err(error) = sink.write_all(&frame.data) {
-                failed.store(true, Ordering::Relaxed);
                 result = Err(error);
                 break;
             }
-            written.store(n + 1, Ordering::Relaxed);
         }
-        failed.store(true, Ordering::Relaxed);
+        finished.store(true, Ordering::Relaxed);
+        // Unblock the producer and the workers.
+        while receive.lock().unwrap_or_else(|e| e.into_inner()).try_recv().is_ok() {}
+        if no_input.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("素材解码失败"));
+        }
         result
     })
 }
@@ -346,6 +633,20 @@ pub fn encode(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // The decoder first (when there are moving inputs), then the encoder.
+    let mut decoder = match &plan.decoder {
+        Some(spec) => {
+            let mut decode = crate::ffmpeg::command(ffmpeg);
+            decode
+                .args(&spec.command[1..])
+                .current_dir(&job.path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            Some(decode.spawn().map_err(|e| format!("无法启动 FFmpeg：{e}"))?)
+        }
+        None => None,
+    };
     let mut child = process.spawn().map_err(|e| format!("无法启动 FFmpeg：{e}"))?;
     let mut stdin = child.stdin.take().ok_or("FFmpeg 没有输入管道")?;
     let stdout = child.stdout.take();
@@ -359,7 +660,17 @@ pub fn encode(
         lines.drain(..excess);
     };
     let duration = job.duration;
+    let mut decoded = decoder.as_mut().and_then(|child| child.stdout.take());
+    let decoder_errors = decoder.as_mut().and_then(|child| child.stderr.take());
     let rendered = std::thread::scope(|scope| {
+        let errors = tail.clone();
+        scope.spawn(move || {
+            if let Some(stderr) = decoder_errors {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    push(&errors, line.trim().to_string());
+                }
+            }
+        });
         let errors = tail.clone();
         scope.spawn(move || {
             if let Some(stderr) = stderr {
@@ -384,11 +695,17 @@ pub fn encode(
             }
         });
         let mut writer = std::io::BufWriter::with_capacity(1 << 20, &mut stdin);
-        let result = render_all(plan, worker_count(), &mut writer, stop).and_then(|_| writer.flush());
+        let source = decoded.as_mut().map(|stdout| stdout as &mut (dyn std::io::Read + Send));
+        let result = render_all(plan, worker_count(), &mut writer, stop, source).and_then(|_| writer.flush());
         drop(writer);
         drop(stdin);
         result
     });
+    drop(decoded);
+    if let Some(mut child) = decoder {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     let status = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|child| child.wait());
     if stop.load(Ordering::Relaxed) {
         return Ok(());
@@ -417,6 +734,16 @@ pub fn plan_for(job: &ExportJob, assets: &Assets) -> Result<Plan, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphs_split_outside_quotes() {
+        assert_eq!(
+            split_graph("a,geq=r='st(1,2);ld(1)'[x];[x]null[y]"),
+            vec!["a,geq=r='st(1,2);ld(1)'[x]", "[x]null[y]"]
+        );
+        let item = chain("[1:v]split=2[a][b]");
+        assert_eq!((item.inputs, item.outputs), (vec!["1:v".to_string()], vec!["a".to_string(), "b".to_string()]));
+    }
 
     #[test]
     fn frame_counts_follow_trim() {

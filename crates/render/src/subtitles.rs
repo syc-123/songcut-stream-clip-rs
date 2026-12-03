@@ -902,18 +902,30 @@ fn text_path(cache: &mut Cache, style: &Style, text: &str, fscx: f64, fscy: f64)
 }
 
 /// A segment's mask (at the origin + sub-pixel offset) and its advance.
-fn segment_mask(cache: &mut Cache, segment: &Segment, origin: (f64, f64), fscx: f64, fscy: f64) -> Rendered {
+/// `scale`: canvas size / PlayRes (libass scales the script to the frame).
+fn segment_mask(
+    cache: &mut Cache,
+    segment: &Segment,
+    origin: (f64, f64),
+    fscx: f64,
+    fscy: f64,
+    scale: f64,
+) -> Rendered {
     let (path, advance, height) = match &segment.content {
-        Content::Text(text) => text_path(cache, &segment.style, text, fscx, fscy),
+        Content::Text(text) => {
+            let mut style = segment.style.clone();
+            style.size *= scale;
+            text_path(cache, &style, text, fscx, fscy)
+        }
         Content::Drawing(path) => {
             let (sx, sy) = (fscx / 100.0, fscy / 100.0);
-            let path = path.map(|p| P { x: p.x * sx, y: p.y * sy });
+            let path = path.map(|p| P { x: p.x * sx * scale, y: p.y * sy * scale });
             let (advance, height) = path.bounds().map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0));
             (path, advance, height)
         }
     };
     let path = path.map(|p| P { x: p.x + origin.0, y: p.y + origin.1 });
-    let sigma = segment.style.blur * 2.0 / 256f64.ln().sqrt();
+    let sigma = segment.style.blur * scale * 2.0 / 256f64.ln().sqrt();
     let mask = rasterize(&path).map(|mask| if sigma > 0.0 { blur_mask(&mask, sigma) } else { mask });
     Rendered { mask, advance, height }
 }
@@ -970,7 +982,7 @@ impl Canvas {
                     continue;
                 }
                 for c in 0..3 {
-                    o[c] = ((u32::from(px[c]) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                    o[c] = if a == 255 { px[c] } else { ((u32::from(px[c]) * 255) / u32::from(a)).min(255) as u8 };
                 }
                 o[3] = a;
             }
@@ -987,7 +999,7 @@ impl Canvas {
                 continue;
             }
             for c in 0..3 {
-                out[c] = ((u32::from(px[c]) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                out[c] = if a == 255 { px[c] } else { ((u32::from(px[c]) * 255) / u32::from(a)).min(255) as u8 };
             }
             out[3] = a;
         }
@@ -997,7 +1009,9 @@ impl Canvas {
 
 impl Script {
     /// Draw the events visible at `now` (whole milliseconds) over `canvas` (premultiplied).
+    /// The script is scaled to the canvas like libass scales PlayRes to the frame.
     pub fn render(&self, now: i64, cache: &mut Cache, canvas: &mut Canvas) {
+        let scale = canvas.width as f64 / f64::from(self.width.max(1));
         if cache.bytes > CACHE_LIMIT {
             cache.masks.clear();
             cache.metrics.clear();
@@ -1022,6 +1036,7 @@ impl Script {
                 x = x1 + (x2 - x1) * k;
                 y = y1 + (y2 - y1) * k;
             }
+            let (x, y) = (x * scale, y * scale);
             let mut clip = event.clip;
             let mut animated = Vec::new();
             for transition in &event.transitions {
@@ -1066,7 +1081,7 @@ impl Script {
                     let (advance, line) = match cache.metrics.get(&key) {
                         Some(found) => *found,
                         None => {
-                            let rendered = segment_mask(cache, segment, (0.0, 0.0), fscx, fscy);
+                            let rendered = segment_mask(cache, segment, (0.0, 0.0), fscx, fscy, scale);
                             let found = (rendered.advance, rendered.height);
                             cache.metrics.insert(key, found);
                             found
@@ -1102,7 +1117,7 @@ impl Script {
                     Some(rendered) => rendered.clone(),
                     None => {
                         let origin = (f64::from(sub.0) / SUBPIXEL, f64::from(sub.1) / SUBPIXEL);
-                        let rendered = Arc::new(segment_mask(cache, segment, origin, fscx, fscy));
+                        let rendered = Arc::new(segment_mask(cache, segment, origin, fscx, fscy, scale));
                         cache.bytes += rendered.mask.as_ref().map_or(0, |m| m.data.len()) + 64;
                         cache.masks.insert(key, rendered.clone());
                         rendered
@@ -1110,7 +1125,7 @@ impl Script {
                 };
                 if let Some(mask) = &rendered.mask {
                     let rect = clip.map(|c| {
-                        let r = |v: f64| v.round_ties_even() as i64;
+                        let r = |v: f64| (v * scale).round_ties_even() as i64;
                         (r(c[0]), r(c[1]), r(c[2]), r(c[3]))
                     });
                     blend(canvas, mask, (ix as i64, iy as i64), rect, segment.style.color, 255 - segment.style.alpha);
@@ -1203,7 +1218,7 @@ mod tests {
     #[test]
     fn drawings_fill_their_rectangle() {
         let script = Script::parse(
-            "[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\an7\\pos(4,2)\\c&H0000FF&\\p1}m 0 0 l 10 0 10 3 0 3{\\p0}\n",
+            "PlayResX: 20\nPlayResY: 10\n[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\an7\\pos(4,2)\\c&H0000FF&\\p1}m 0 0 l 10 0 10 3 0 3{\\p0}\n",
         );
         let mut canvas = Canvas::new(20, 10);
         script.render(500, &mut Cache::default(), &mut canvas);
@@ -1222,7 +1237,7 @@ mod tests {
     #[test]
     fn transitions_and_moves_interpolate() {
         let script = Script::parse(
-            "[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\an7\\move(0,0,10,0,0,1000)\\fscx0\\t(0,1000,\\fscx100)\\p1}m 0 0 l 10 0 10 2 0 2{\\p0}\n",
+            "PlayResX: 40\nPlayResY: 4\n[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\an7\\move(0,0,10,0,0,1000)\\fscx0\\t(0,1000,\\fscx100)\\p1}m 0 0 l 10 0 10 2 0 2{\\p0}\n",
         );
         let mut canvas = Canvas::new(40, 4);
         script.render(500, &mut Cache::default(), &mut canvas);
