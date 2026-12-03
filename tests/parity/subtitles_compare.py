@@ -87,8 +87,17 @@ def main() -> int:
                     theirs = libass_layer(ass, alpha_ass, (width, height), ms)
                     a, b = over_grey(theirs), over_grey(ours)
                     full, worst = score(a, b)
+                    # Where the ink is: centroid shift and ink ratio (ours / libass).
+                    ta = np.asarray(theirs, dtype=np.float64)[..., 3]
+                    oa = np.asarray(ours, dtype=np.float64)[..., 3]
+                    ys, xs = np.mgrid[0:height, 0:width]
+                    shift = ""
+                    if ta.sum() > 0 and oa.sum() > 0:
+                        cx = (xs * oa).sum() / oa.sum() - (xs * ta).sum() / ta.sum()
+                        cy = (ys * oa).sum() / oa.sum() - (ys * ta).sum() / ta.sum()
+                        shift = f"  ink shift ({cx:+.2f}, {cy:+.2f}) px  ink ratio {oa.sum() / ta.sum():.3f}"
                     worst_all = max(worst_all, worst)
-                    print(f"{folder.name:24} {ass.stem:22} {ms:6} ms  mean {full:5.2f}  worst region {worst:5.2f}")
+                    print(f"{folder.name:24} {ass.stem:22} {ms:6} ms  mean {full:5.2f}  worst region {worst:5.2f}{shift}")
                     if args.keep:
                         args.keep.mkdir(parents=True, exist_ok=True)
                         tag = f"{folder.name}-{ass.stem}-{ms}"

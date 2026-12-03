@@ -185,6 +185,17 @@ jobs:
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
           PYTHONUTF8: "1"
+      - name: Subtitle renderer vs libass (fonts picked, per-file differences)
+        shell: bash
+        continue-on-error: true
+        run: |
+          pip install numpy
+          cargo build --release -p songcut-render --example subtitles
+          cargo build --release -p songcut-studio --example export_command
+          python tests/parity/subtitle_jobs.py subtitle-jobs
+          python tests/parity/subtitles_compare.py subtitle-jobs/* --times 0,700,1100,1500
+        env:
+          PYTHONUTF8: "1"
       - name: Phase 2 frames vs the phase 1 filter graph (within tolerance)
         run: python tests/parity/phase2_compare.py --keep export-diff/phase2
         env:

@@ -393,6 +393,11 @@ fn resolve_faces(family: &str, bold: bool) -> Vec<Face> {
     for fallback in ["Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "SimHei", "DejaVu Sans"] {
         push(fallback);
     }
+    if std::env::var_os("SONGCUT_DEBUG_FONTS").is_some() {
+        for face in &seen {
+            eprintln!("songcut fonts: ({family}, bold {bold}) -> {}, {}", face.path.display(), face.index);
+        }
+    }
     if faces.is_empty() {
         let theme = if bold { "sans_bold" } else { "sans" };
         if let Some(path) = fonts::theme_font_path(theme) {
