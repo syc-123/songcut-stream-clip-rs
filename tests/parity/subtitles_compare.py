@@ -70,6 +70,7 @@ def main() -> int:
     parser.add_argument("folders", nargs="+", type=Path)
     parser.add_argument("--times", default="0,700,1500")
     parser.add_argument("--keep", type=Path)
+    parser.add_argument("--max", type=float, help="fail when a region differs more than this")
     parser.add_argument("--dump", type=float, help="print the worst tile (libass | ours) as base64 PNG above this score")
     args = parser.parse_args()
     times = [int(t) for t in args.times.split(",")]
@@ -116,7 +117,7 @@ def main() -> int:
                         a.save(args.keep / f"{tag}-libass.png")
                         b.save(args.keep / f"{tag}-rust.png")
     print(f"worst region overall: {worst_all:.2f}")
-    return 0
+    return 1 if args.max is not None and worst_all > args.max else 0
 
 
 if __name__ == "__main__":
