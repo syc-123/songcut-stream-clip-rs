@@ -146,7 +146,7 @@ pub fn transform_layer(layer: &Image, bounds: (f64, f64), transform: &songcut_co
         // Compositing onto a transparent canvas copies every visible pixel exactly; pixels
         // with zero alpha come out all zero.
         let mut result = layer.clone();
-        for pixel in result.data.chunks_exact_mut(4).filter(|pixel| pixel[3] == 0) {
+        for pixel in result.data.as_chunks_mut::<4>().0.iter_mut().filter(|pixel| pixel[3] == 0) {
             pixel.fill(0);
         }
         return result;

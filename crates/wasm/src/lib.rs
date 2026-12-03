@@ -263,7 +263,8 @@ impl Preview {
         if rgba.len() < width * height * 4 {
             return;
         }
-        let rgb: Vec<u8> = rgba[..width * height * 4].chunks_exact(4).flat_map(|px| [px[0], px[1], px[2]]).collect();
+        let rgb: Vec<u8> =
+            rgba[..width * height * 4].as_chunks::<4>().0.iter().flat_map(|px| [px[0], px[1], px[2]]).collect();
         match role {
             Role::Cover => self.inputs.cover = Some(rgb),
             Role::Backdrop => self.inputs.backdrop = Some(Frame { width, height, data: rgb, deep: false }),
@@ -297,7 +298,7 @@ impl Preview {
             self.plan.render_at(seconds, &self.inputs, &mut self.scratch)
         };
         let step = if frame.deep { 6 } else { 3 };
-        for (out, px) in self.rgba.chunks_exact_mut(4).zip(frame.data.chunks_exact(step)) {
+        for (out, px) in self.rgba.as_chunks_mut::<4>().0.iter_mut().zip(frame.data.chunks_exact(step)) {
             if frame.deep {
                 for c in 0..3 {
                     out[c] = ((u32::from(u16::from_le_bytes([px[2 * c], px[2 * c + 1]])) + 128) / 257) as u8;
@@ -504,8 +505,8 @@ mod tests {
         let frame = preview.render(0.5).to_vec();
         assert_eq!((width, height), (1080, 1920));
         assert_eq!(frame.len(), width * height * 4);
-        assert!(frame.chunks_exact(4).all(|px| px[3] == 255));
+        assert!(frame.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
         // The colour field is not black.
-        assert!(frame.chunks_exact(4).any(|px| px[0] > 20));
+        assert!(frame.as_chunks::<4>().0.iter().any(|px| px[0] > 20));
     }
 }

@@ -357,14 +357,10 @@ impl Image {
             let to = ((row + y) * width + first_column + x) as usize * 4;
             let source = &top.data[from..from + span];
             let target = &mut self.data[to..to + span];
-            for (destination, pixel) in target.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
+            for (destination, pixel) in target.as_chunks_mut::<4>().0.iter_mut().zip(source.as_chunks::<4>().0) {
                 // A transparent source pixel leaves the destination as it is.
                 if pixel[3] != 0 {
-                    let out = composite_pixel(
-                        [destination[0], destination[1], destination[2], destination[3]],
-                        [pixel[0], pixel[1], pixel[2], pixel[3]],
-                    );
-                    destination.copy_from_slice(&out);
+                    *destination = composite_pixel(*destination, *pixel);
                 }
             }
         }

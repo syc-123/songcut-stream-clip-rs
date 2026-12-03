@@ -259,7 +259,8 @@ impl Image {
     /// Bounding box of pixels with non-zero alpha (`getchannel("A").getbbox()`).
     pub fn alpha_bbox(&self) -> Option<(u32, u32, u32, u32)> {
         let width = self.width as usize;
-        let row_alpha = |y: usize| self.data[y * width * 4..(y + 1) * width * 4].chunks_exact(4).map(|px| px[3]);
+        let row_alpha =
+            |y: usize| self.data[y * width * 4..(y + 1) * width * 4].as_chunks::<4>().0.iter().map(|px| px[3]);
         let height = self.height as usize;
         let top = (0..height).find(|&y| row_alpha(y).any(|a| a != 0))?;
         let bottom = (top..height).rev().find(|&y| row_alpha(y).any(|a| a != 0)).unwrap_or(top);
