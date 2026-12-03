@@ -3,6 +3,7 @@
 
 pub mod export;
 pub mod ffmpeg;
+pub mod frames;
 pub mod jobs;
 pub mod launch;
 pub mod server;

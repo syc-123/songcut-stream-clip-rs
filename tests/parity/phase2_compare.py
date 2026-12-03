@@ -1,0 +1,100 @@
+"""Phase 2 vs phase 1: the same projects exported by songcut drawing the frames itself and by
+songcut's phase 1 FFmpeg filter graph (SONGCUT_RENDERER=ffmpeg), compared frame by frame.
+
+Frames are compared like the preview/export parity test (mean colour difference of each
+120x68 tile at 480x270) and must stay under --tolerance (default 3, the parity test allows 10).
+
+Run:  python tests/parity/phase2_compare.py [--duration 2] [--only names] [--keep DIR]
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageStat
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from export_compare import EXE, RUST_ROOT, cases, export, frames, free_port, make_background, make_media, wait_up  # noqa: E402
+
+
+def tile_score(a: Image.Image, b: Image.Image) -> float:
+    small = (a.width // 4, a.height // 4)
+    diff = ImageChops.difference(a.resize(small, Image.BOX), b.resize(small, Image.BOX))
+    worst = 0.0
+    for top in range(0, small[1], 68):
+        for left in range(0, small[0], 120):
+            tile = diff.crop((left, top, min(left + 120, small[0]), min(top + 68, small[1])))
+            worst = max(worst, sum(ImageStat.Stat(tile).mean) / 3)
+    return worst
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--duration", type=float, default=2.0)
+    parser.add_argument("--only")
+    parser.add_argument("--keep", type=Path)
+    parser.add_argument("--tolerance", type=float, default=3.0)
+    args = parser.parse_args()
+    ports = {"phase1": free_port(), "phase2": free_port()}
+    servers = {}
+    for name, port in ports.items():
+        env = {**os.environ, "SONGCUT_WEB": str(RUST_ROOT / "web")}
+        if name == "phase1":
+            env["SONGCUT_RENDERER"] = "ffmpeg"
+        servers[name] = subprocess.Popen([str(EXE), "--port", str(port), "--no-browser"], env=env,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    bases = {name: f"http://127.0.0.1:{port}" for name, port in ports.items()}
+    failures = 0
+    try:
+        for name, process in servers.items():
+            wait_up(bases[name], process)
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            media = {"audio": make_media(temp, "song.m4a", video=False, duration=args.duration),
+                     "video": make_media(temp, "song.mp4", video=True, duration=args.duration)}
+            background = make_background(temp, args.duration)
+            moments = [0.1, 0.72, 1.23, args.duration - 0.3]
+            selected = cases(args.duration)
+            if args.only:
+                selected = [case for case in selected if case["name"] in args.only.split(",")]
+            for case in selected:
+                outputs, seconds = {}, {}
+                for name, base in bases.items():
+                    started = time.monotonic()
+                    data, _ = export(base, case, media[case["media"]], background if case.get("background") else None)
+                    seconds[name] = time.monotonic() - started
+                    outputs[name] = temp / f"{case['name']}-{name}.mp4"
+                    outputs[name].write_bytes(data)
+                worst, peak = 0.0, 0
+                for index, (a, b) in enumerate(zip(frames(outputs["phase1"], moments), frames(outputs["phase2"], moments))):
+                    score = tile_score(a, b)
+                    worst = max(worst, score)
+                    peak = max(peak, max(high for _, high in ImageChops.difference(a, b).getextrema()))
+                    if args.keep and score > 0:
+                        args.keep.mkdir(parents=True, exist_ok=True)
+                        a.save(args.keep / f"{case['name']}-{index}-phase1.png")
+                        b.save(args.keep / f"{case['name']}-{index}-phase2.png")
+                identical = outputs["phase1"].read_bytes() == outputs["phase2"].read_bytes()
+                ok = worst <= args.tolerance
+                failures += not ok
+                print(f"{'OK ' if ok else 'BAD'} {case['name']:18} worst tile {worst:5.2f}  max pixel diff {peak:3}  "
+                      f"identical {identical}  phase1 {seconds['phase1']:.2f}s phase2 {seconds['phase2']:.2f}s", flush=True)
+                if args.keep:
+                    for path in outputs.values():
+                        shutil.copy(path, args.keep / path.name)
+    finally:
+        for process in servers.values():
+            process.terminate()
+            process.wait(timeout=10)
+    print("phase 2 within tolerance" if not failures else f"{failures} case(s) over the tolerance")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -929,15 +929,53 @@ pub struct Canvas {
     pub width: usize,
     pub height: usize,
     pub data: Vec<u8>,
+    /// The rectangle drawn since the last clear: (x0, y0, x1, y1), exclusive.
+    dirty: Option<(usize, usize, usize, usize)>,
 }
 
 impl Canvas {
     pub fn new(width: usize, height: usize) -> Canvas {
-        Canvas { width, height, data: vec![0; width * height * 4] }
+        Canvas { width, height, data: vec![0; width * height * 4], dirty: None }
     }
 
+    /// Clear what was drawn.
     pub fn clear(&mut self) {
-        self.data.fill(0);
+        if let Some((x0, y0, x1, y1)) = self.dirty.take() {
+            for y in y0..y1 {
+                self.data[(y * self.width + x0) * 4..(y * self.width + x1) * 4].fill(0);
+            }
+        }
+    }
+
+    pub fn dirty(&self) -> Option<(usize, usize, usize, usize)> {
+        self.dirty
+    }
+
+    fn mark(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
+        self.dirty = Some(match self.dirty {
+            None => (x0, y0, x1, y1),
+            Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
+        });
+    }
+
+    /// Straight-alpha RGBA of a rectangle (x1, y1 exclusive).
+    pub fn straight_rect(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Vec<u8> {
+        let mut out = vec![0u8; (x1 - x0) * (y1 - y0) * 4];
+        for y in y0..y1 {
+            let src = &self.data[(y * self.width + x0) * 4..(y * self.width + x1) * 4];
+            let dst = &mut out[(y - y0) * (x1 - x0) * 4..(y - y0 + 1) * (x1 - x0) * 4];
+            for (o, px) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                let a = px[3];
+                if a == 0 {
+                    continue;
+                }
+                for c in 0..3 {
+                    o[c] = ((u32::from(px[c]) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                }
+                o[3] = a;
+            }
+        }
+        out
     }
 
     /// Straight-alpha copy (what the phase 1 pipeline rebuilt with alphamerge + unpremultiply).
@@ -1113,6 +1151,7 @@ fn blend(
     if x0 >= x1 || y0 >= y1 {
         return;
     }
+    canvas.mark(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
     let opacity = u32::from(opacity);
     for y in y0..y1 {
         let mask_row = &mask.data[((y - by) as usize) * mask.width..];

@@ -2,7 +2,8 @@
 songcut (Rust) through the HTTP API, compared frame by frame.
 
 Both services run the same FFmpeg, so identical overlay PNGs / ASS files / commands give
-identical frames. The check decodes both MP4s at a few moments and reports the largest
+identical frames. songcut runs its phase 1 filter graph here (SONGCUT_RENDERER=ffmpeg);
+phase2_compare.py compares the frames songcut draws itself with that graph. The check decodes both MP4s at a few moments and reports the largest
 per-channel difference.
 
 Run:  SONGCUT_PY=/path/to/python-studio python tests/parity/export_compare.py [--keep DIR]
@@ -223,7 +224,9 @@ def main() -> int:
         print(f"build first: cargo build --release -p songcut-studio ({EXE})")
         return 2
     py_port, rs_port = free_port(), free_port()
-    env = {**os.environ, "SONGCUT_WEB": str(RUST_ROOT / "web")}
+    # The phase 1 filter graph (byte-identical to 存档1); phase2_compare.py checks songcut's own
+    # frames against it.
+    env = {**os.environ, "SONGCUT_WEB": str(RUST_ROOT / "web"), "SONGCUT_RENDERER": "ffmpeg"}
     servers = [
         subprocess.Popen([sys.executable, "-c", "import sys; from studio.server import main; main(sys.argv[1:])", "--port", str(py_port)], cwd=PY_ROOT,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),

@@ -89,6 +89,8 @@ jobs:
           python tests/parity/export_compare.py --keep export-diff
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
+      - name: Phase 2 frames vs the phase 1 filter graph (within tolerance)
+        run: python tests/parity/phase2_compare.py --keep export-diff/phase2
       - name: Python UI and preview/export tests against songcut
         run: python tests/e2e/run_python_tests.py
         env:
@@ -182,6 +184,10 @@ jobs:
         run: python tests/parity/export_compare.py --keep export-diff
         env:
           SONGCUT_PY: ${{ github.workspace }}/python-studio
+          PYTHONUTF8: "1"
+      - name: Phase 2 frames vs the phase 1 filter graph (within tolerance)
+        run: python tests/parity/phase2_compare.py --keep export-diff/phase2
+        env:
           PYTHONUTF8: "1"
       # Reference: 存档1's own preview/export test with the Python studio on this machine.
       - name: Python preview/export test against the Python studio (baseline)

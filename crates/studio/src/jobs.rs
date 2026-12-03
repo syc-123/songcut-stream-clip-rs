@@ -15,6 +15,7 @@ use songcut_core::{normalize_layout, parse_time, py, theme_of};
 
 use crate::export::{self, ExportJob, Placement};
 use crate::ffmpeg;
+use crate::frames;
 
 pub const MAX_DURATION: f64 = 3600.0;
 const TERMINAL_STATES: [&str; 4] = ["done", "error", "cancelled", "delivered"];
@@ -441,6 +442,20 @@ fn run_export(job: &Arc<Job>, ffmpeg_path: &Path) -> Result<(), String> {
         state.state = "rendering".into();
         state.progress = Value::from(0.03);
     }
+    if frames::supported(&export, &assets) {
+        // Phase 2: songcut draws the frames, FFmpeg encodes.
+        let plan = frames::plan(&export, &assets, export::export_fps(&export))?;
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let progress = |done: f64| {
+            job.state.lock().unwrap_or_else(|e| e.into_inner()).progress = Value::from(0.03 + 0.97 * done);
+        };
+        let result = frames::encode(&export, ffmpeg_path, &plan, &job.process, progress, &stop);
+        if job.is_state("cancelled") {
+            return Ok(());
+        }
+        result?;
+        return finish_export(job, ffmpeg_path);
+    }
     let command =
         export::build_command(&export, ffmpeg_path, export::export_fps(&export), &assets, export::export_threads());
     let mut process = ffmpeg::command(&command[0]);
@@ -503,7 +518,12 @@ fn run_export(job: &Arc<Job>, ffmpeg_path: &Path) -> Result<(), String> {
         let text: String = text.chars().rev().take(900).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(format!("FFmpeg 合成失败：{text}"));
     }
-    if let Some(jpeg) = &request.embed_cover {
+    finish_export(job, ffmpeg_path)
+}
+
+/// After the encoder: embed the cover, mark the job done, keep only output.mp4.
+fn finish_export(job: &Arc<Job>, ffmpeg_path: &Path) -> Result<(), String> {
+    if let Some(jpeg) = &job.request.embed_cover {
         if !job.is_state("cancelled") {
             export::embed_cover(ffmpeg_path, &job.path, jpeg)?;
         }
