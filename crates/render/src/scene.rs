@@ -24,6 +24,31 @@ pub struct Immersive {
     pub video_backdrop: bool,
     pub backdrop_blur: i64,
     pub lyrics_box: (Num, Num, Num, Num),
+    /// The field's three colours and whether it flows (what `geq` computes).
+    pub colors: [[u8; 3]; 3],
+    pub flowing: bool,
+}
+
+impl Immersive {
+    /// The colour field at `seconds` as FFmpeg's geq makes it: FLUID_SIZE, 16 bits, updated
+    /// FLUID_FPS times a second.
+    pub fn field(&self, seconds: f64) -> crate::compose::Frame {
+        let (width, height) = portrait::FLUID_SIZE;
+        let fps = f64::from(portrait::FLUID_FPS);
+        let t = if self.flowing { (seconds * fps).floor() / fps } else { 0.0 };
+        let mut data = Vec::with_capacity((width * height * 6) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let u = (f64::from(x) + 0.5) / f64::from(width);
+                let v = (f64::from(y) + 0.5) / f64::from(height);
+                for value in portrait::fluid_color(&self.colors, u, v, t) {
+                    let level = (value * 65535.0 / 255.0).round().clamp(0.0, 65535.0) as u16;
+                    data.extend_from_slice(&level.to_le_bytes());
+                }
+            }
+        }
+        crate::compose::Frame { width: width as usize, height: height as usize, data, deep: true }
+    }
 }
 
 /// A still layer (or several combined), cropped to its content.
@@ -124,8 +149,11 @@ pub fn build_scene(project: &Value, options: &SceneOptions) -> Scene {
             map.insert("hydrogenAppearance".into(), serde_json::json!("dark"));
         }
         let colors = crate::layers::display_colors(&dark);
+        let flowing = project.get("immersiveFlow") != Some(&Value::Bool(false));
         immersive = Some(Immersive {
-            geq: portrait::fluid_geq(&colors, project.get("immersiveFlow") != Some(&Value::Bool(false))),
+            geq: portrait::fluid_geq(&colors, flowing),
+            colors,
+            flowing,
             ten_bit: project.get("immersive10bit") == Some(&Value::Bool(true)),
             backdrop: renderer.background.alpha_bbox().is_some(),
             video_backdrop: use_video && project.get("immersiveVideoBackdrop") != Some(&Value::Bool(false)),

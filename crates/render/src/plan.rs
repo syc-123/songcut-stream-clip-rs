@@ -229,9 +229,8 @@ impl Plan {
     }
 }
 
-/// The contrast mask of frame `n` (a 5 fps timeline, the last value held).
-fn contrast_at(values: &[u8], n: usize, fps: u32) -> u8 {
-    let index = (n * 5) / fps as usize;
+/// The contrast mask at timeline index `index` (5 per second, the last value held).
+fn contrast_at(values: &[u8], index: usize) -> u8 {
     values.get(index).or(values.last()).copied().unwrap_or(0)
 }
 
@@ -246,6 +245,19 @@ pub struct Scratch {
 impl Plan {
     /// Frame `n` (time n / fps) over the decoded `inputs`.
     pub fn render(&self, n: usize, inputs: &Inputs, scratch: &mut Scratch) -> Frame {
+        // FFmpeg's frame time: pts * av_q2d(1/fps), and whole milliseconds for libass.
+        let seconds = n as f64 * (1.0 / f64::from(self.fps));
+        self.draw(seconds, (n * 5) / self.fps as usize, inputs, scratch)
+    }
+
+    /// The picture at any moment (the browser preview).
+    pub fn render_at(&self, seconds: f64, inputs: &Inputs, scratch: &mut Scratch) -> Frame {
+        let seconds = seconds.max(0.0);
+        self.draw(seconds, (seconds * 5.0) as usize, inputs, scratch)
+    }
+
+    /// `contrast`: index into the 5-per-second brightness timelines.
+    fn draw(&self, seconds: f64, contrast: usize, inputs: &Inputs, scratch: &mut Scratch) -> Frame {
         let mut frame = match (&inputs.base, &self.build) {
             (Some(small), Build::Ambient(background)) => {
                 let mut frame = compose::ambient(small, self.width, self.height, 0.75);
@@ -352,9 +364,6 @@ impl Plan {
             }
             _ => self.base.clone(),
         };
-        let fps = self.fps;
-        // FFmpeg's frame time: pts * av_q2d(1/fps), and whole milliseconds for libass.
-        let seconds = n as f64 * (1.0 / f64::from(fps));
         let millis = (seconds * 1000.0) as i64;
         let mut subtitles = 0;
         for step in &self.steps {
@@ -362,7 +371,7 @@ impl Plan {
                 Step::Layer { image, x, y, adaptive } => match adaptive {
                     Some(values) => {
                         let mut data = image.data.clone();
-                        compose::adapt(&mut data, contrast_at(values, n, fps));
+                        compose::adapt(&mut data, contrast_at(values, contrast));
                         compose::overlay(&mut frame, &data, image.width as usize, image.height as usize, *x, *y);
                     }
                     None => {
@@ -388,7 +397,7 @@ impl Plan {
                         (image.data, size.0 as usize, size.1 as usize, *x, *y)
                     };
                     if let Some(values) = adaptive {
-                        compose::adapt(&mut layer, contrast_at(values, n, fps));
+                        compose::adapt(&mut layer, contrast_at(values, contrast));
                     }
                     compose::overlay(&mut frame, &layer, lw, lh, lx, ly);
                 }
@@ -472,8 +481,8 @@ mod tests {
 
     #[test]
     fn contrast_holds_the_last_value() {
-        assert_eq!(contrast_at(&[1, 2, 3], 0, 30), 1);
-        assert_eq!(contrast_at(&[1, 2, 3], 6, 30), 2);
-        assert_eq!(contrast_at(&[1, 2, 3], 600, 30), 3);
+        assert_eq!(contrast_at(&[1, 2, 3], 0), 1);
+        assert_eq!(contrast_at(&[1, 2, 3], 1), 2);
+        assert_eq!(contrast_at(&[1, 2, 3], 100), 3);
     }
 }

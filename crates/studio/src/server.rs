@@ -87,6 +87,48 @@ async fn status(State(app): State<Shared>) -> Response {
 
 /// Fonts for the layout editor: bundled fonts (fonts.json order), Chinese-named common fonts,
 /// then the other installed families A-Z (server.font_list).
+/// The font registry for the browser preview's renderer (songcut_render::fonts::init_remote).
+async fn font_registry(State(app): State<Shared>) -> Response {
+    let web = app.web.clone();
+    let description = tokio::task::spawn_blocking(move || {
+        songcut_render::fonts::init(&web.join("fonts"));
+        songcut_render::fonts::registry_json()
+    })
+    .await
+    .unwrap_or(Value::Null);
+    json_response(StatusCode::OK, description)
+}
+
+/// One font file of the registry, for the browser preview (`?path=` as the registry names it).
+async fn font_file(
+    State(app): State<Shared>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(path) = query.get("path").map(PathBuf::from) else {
+        return error(StatusCode::BAD_REQUEST, "缺少字体路径");
+    };
+    let web = app.web.clone();
+    let data = tokio::task::spawn_blocking(move || {
+        songcut_render::fonts::init(&web.join("fonts"));
+        if songcut_render::fonts::is_known_font(&path) {
+            std::fs::read(&path).ok()
+        } else {
+            None
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    match data {
+        Some(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CACHE_CONTROL, "max-age=3600")
+            .body(Body::from(bytes))
+            .unwrap(),
+        None => error(StatusCode::NOT_FOUND, "字体不存在"),
+    }
+}
+
 async fn fonts(State(app): State<Shared>) -> Response {
     let web = app.web.clone();
     let fonts = tokio::task::spawn_blocking(move || {
@@ -457,6 +499,8 @@ pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/status", get(status))
         .route("/api/fonts", get(fonts))
+        .route("/api/font-registry", get(font_registry))
+        .route("/api/font-file", get(font_file))
         .route("/api/shutdown", post(shutdown))
         .route("/api/gif-preview", post(gif_preview))
         .route("/api/exports", post(exports_create))

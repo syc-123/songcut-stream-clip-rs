@@ -30,7 +30,7 @@ jobs:
       - name: Tests
         run: cargo test --all
       - name: The renderer builds for WebAssembly
-        run: cargo build --release --target wasm32-unknown-unknown -p songcut-render
+        run: cargo build --release --target wasm32-unknown-unknown -p songcut-wasm
 
   parity:
     name: Compare with the Python studio (存档1)

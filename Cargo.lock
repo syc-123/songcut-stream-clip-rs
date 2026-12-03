@@ -956,6 +956,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "songcut-wasm"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "songcut-core",
+ "songcut-render",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
