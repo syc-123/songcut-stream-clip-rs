@@ -433,7 +433,8 @@ fn run_export(job: &Arc<Job>, ffmpeg_path: &Path) -> Result<(), String> {
         contrast = Some(lyrics.1);
         export.adaptive_groups = samples;
     }
-    let assets = export::build_assets(&export, contrast.as_deref())?;
+    let scene = export::build_scene(&export, contrast.as_deref());
+    let assets = export::write_scene(&export, &scene)?;
     {
         let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.state == "cancelled" {
@@ -444,7 +445,7 @@ fn run_export(job: &Arc<Job>, ffmpeg_path: &Path) -> Result<(), String> {
     }
     if frames::supported(&export, &assets) {
         // Phase 2: songcut draws the frames, FFmpeg encodes.
-        let plan = frames::plan(&export, &assets, export::export_fps(&export))?;
+        let plan = frames::plan(&export, &scene, &assets, export::export_fps(&export))?;
         let stop = std::sync::atomic::AtomicBool::new(false);
         let progress = |done: f64| {
             job.state.lock().unwrap_or_else(|e| e.into_inner()).progress = Value::from(0.03 + 0.97 * done);

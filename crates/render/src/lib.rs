@@ -20,6 +20,8 @@ mod ft;
 pub mod image;
 pub mod layers;
 pub(crate) mod outline;
+pub mod plan;
+pub mod scene;
 pub mod subtitles;
 pub mod text;
 
