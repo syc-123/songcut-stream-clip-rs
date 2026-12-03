@@ -194,12 +194,12 @@ jobs:
           cargo build --release -p songcut-studio --example export_command
           python tests/parity/subtitle_synthetic.py subtitle-synthetic
           ffmpeg -hide_banner -version | head -3
-          python tests/parity/subtitle_jobs.py subtitle-jobs
+          SONGCUT_ASS_YCBCR_NONE=1 python tests/parity/subtitle_jobs.py subtitle-jobs
           python tests/parity/subtitles_compare.py subtitle-jobs/* --times 0,700,1100,1500 --dump 1.0
         env:
           PYTHONUTF8: "1"
       - name: Phase 2 frames vs the phase 1 filter graph (within tolerance)
-        run: python tests/parity/phase2_compare.py --keep export-diff/phase2
+        run: python tests/parity/phase2_compare.py --keep export-diff/phase2 --dump 3
         env:
           PYTHONUTF8: "1"
       # Reference: 存档1's own preview/export test with the Python studio on this machine.

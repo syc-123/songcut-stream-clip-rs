@@ -23,15 +23,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from export_compare import EXE, RUST_ROOT, cases, export, frames, free_port, make_background, make_media, wait_up  # noqa: E402
 
 
-def tile_score(a: Image.Image, b: Image.Image) -> float:
+def tile_score(a: Image.Image, b: Image.Image) -> tuple[float, tuple[int, int, int, int]]:
     small = (a.width // 4, a.height // 4)
     diff = ImageChops.difference(a.resize(small, Image.BOX), b.resize(small, Image.BOX))
-    worst = 0.0
+    worst, where = 0.0, (0, 0, 480, 272)
     for top in range(0, small[1], 68):
         for left in range(0, small[0], 120):
             tile = diff.crop((left, top, min(left + 120, small[0]), min(top + 68, small[1])))
-            worst = max(worst, sum(ImageStat.Stat(tile).mean) / 3)
-    return worst
+            value = sum(ImageStat.Stat(tile).mean) / 3
+            if value > worst:
+                worst, where = value, (left * 4, top * 4, left * 4 + 480, top * 4 + 272)
+    return worst, where
+
+
+def dump(tag: str, a: Image.Image, b: Image.Image, where) -> None:
+    """The worst tile, phase 1 | phase 2, as base64 PNG in the log (CI artifacts may be out of reach)."""
+    import base64
+    import io
+    pair = Image.new("RGB", (960, 272))
+    pair.paste(a.crop(where), (0, 0))
+    pair.paste(b.crop(where), (480, 0))
+    stream = io.BytesIO()
+    pair.save(stream, "PNG", optimize=True)
+    print(f"DUMP {tag} {where} {base64.b64encode(stream.getvalue()).decode()}")
 
 
 def main() -> int:
@@ -40,6 +54,7 @@ def main() -> int:
     parser.add_argument("--only")
     parser.add_argument("--keep", type=Path)
     parser.add_argument("--tolerance", type=float, default=6.0)
+    parser.add_argument("--dump", type=float, help="print tiles worse than this as base64 PNG")
     args = parser.parse_args()
     ports = {"phase1": free_port(), "phase2": free_port()}
     servers = {}
@@ -76,7 +91,9 @@ def main() -> int:
                     outputs[name].write_bytes(data)
                 worst, peak = 0.0, 0
                 for index, (a, b) in enumerate(zip(frames(outputs["phase1"], moments), frames(outputs["phase2"], moments))):
-                    score = tile_score(a, b)
+                    score, where = tile_score(a, b)
+                    if args.dump is not None and score > args.dump:
+                        dump(f"{case['name']}-{index}", a, b, where)
                     worst = max(worst, score)
                     peak = max(peak, max(high for _, high in ImageChops.difference(a, b).getextrema()))
                     if args.keep and score > 0:
