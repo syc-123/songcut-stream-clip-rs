@@ -8,7 +8,7 @@
 |---|---|---|---|
 | 0 | Rust 工程、网页、本地服务（状态、字体、GIF 转换、关闭）、启动器、CI 构建 Windows exe | CI 通过；exe 能打开网页、接管 Python 版 | ✅ 完成 |
 | 1 | 移植 Python 后台：项目数据和校验、系统字体、静态图层（Rust 渲染器）、ASS 字幕、FFmpeg 导出、对比度取样、嵌入封面 | 同一项目导出的视频与 `存档1` 逐帧一致或在容差内；Python 版的界面测试和预览/导出对比测试改为对 Rust 服务运行并通过 | ✅ 完成（MP4 逐字节一致；Linux 和 Windows 的 CI 都运行） |
-| 2 | Rust 自己合成每一帧（歌词、逐字填充、滚动、模糊、进度条），多核并行；FFmpeg 只解码、编码 | 与阶段 1 结果在容差内一致；导出明显更快 | |
+| 2 | Rust 自己合成每一帧（歌词、逐字填充、滚动、模糊、进度条），多核并行；FFmpeg 只解码、编码 | 与阶段 1 结果在容差内一致；导出明显更快 | 进行中：除 10 位沉浸歌词外全部切换，2 核上快 1.8–4.6 倍 |
 | 3 | 渲染器编译成 WebAssembly 替换网页里的画布绘制 | 预览与导出同源；删除重复的 JS / Python 几何代码 | |
 
 ## 阶段 1 对照表
@@ -22,6 +22,25 @@
 | `layers.py`、`contrast.py` | 598 | `crates/core/src/layout.rs`：自由排版 ✅；`crates/core/src/themes/contrast.rs`：取样区域、亮度时间线、取样滤镜 ✅；`crates/render/src/layers.rs`：所有主题的背景和静态图层、`transform_layer`、`clip_to_box` ✅（与 `存档1` 逐字节一致） |
 | `ass.py` | 605 | `crates/render/src/ass.rs` ✅（与 `存档1` 输出的 ASS 文件逐字节一致；阶段 2 由渲染器取代） |
 | `export.py` | 520 | `crates/studio/src/export.rs`：图层素材、FFmpeg 命令、背景亮度取样、嵌入封面 ✅（导出的 MP4 与 `存档1` 逐字节一致） |
+
+## 阶段 2：songcut 自己画每一帧
+
+| 部分 | 代码 | 对照 |
+|---|---|---|
+| ASS 字幕（歌词、进度条）：取代 libass | `crates/render/src/subtitles.rs` | `tests/parity/subtitles_compare.py`：同一个 ASS 文件分别交给 libass 和 songcut，每个 120x68 区域（480x270 下）的平均差在 Linux 上 ≤ 1.5/255，在 Windows（FFmpeg 9.1）上 ≤ 0.4/255 |
+| 合成：叠加、转动的唱片封面、亮度自适应 | `crates/render/src/compose.rs`（照搬 FFmpeg overlay / rotate / maskedmerge 的整数运算） | 静态图层和转动的封面与阶段 1 逐像素相同 |
+| 每一帧的排列（与阶段 1 的滤镜图一一对应）、多核渲染、管道送给 x264 | `crates/studio/src/frames.rs` | `tests/parity/phase2_compare.py`：同一项目分别用阶段 2 和阶段 1 的滤镜图（`SONGCUT_RENDERER=ffmpeg`）导出逐帧比较，Linux 上最差区域 ≤ 6/255（预览/导出对比测试的容差是 10） |
+| 视频素材、动态背景、沉浸歌词的流动背景 | FFmpeg 只解码：把阶段 1 命令里产生底图和封面像素的部分截出来，输出原始 RGB 帧 | 同上 |
+
+仍走阶段 1 滤镜图的只有 10 位色深的沉浸歌词（阶段 2 目前按 8 位合成）。`SONGCUT_RENDERER=ffmpeg` 可强制走阶段 1。
+
+速度（`tests/bench/export_bench.py`，20 秒，2 核机器）：只有音频的主题从 21–24 秒降到 5.3–7.1 秒；沉浸歌词 32 → 14.5 秒；视频素材 70 → 36 秒，动态背景 42 → 17.6 秒，沉浸歌词 + 视频 88 → 49 秒。核心越多差距越大（阶段 1 的滤镜图大部分是单线程）。
+
+发现的阶段 1 问题（阶段 2 已不存在）：
+
+- FFmpeg 8 以后，ASS 颜色按脚本的 YCbCr 矩阵换算，不写矩阵时按电视范围处理，白色只有 235：用新版 FFmpeg 导出时，`存档1` 和阶段 1 的歌词永远不是完全不透明（大约 92%）。阶段 2 按全范围画，和预览一致。
+- FFmpeg 9 合成阶段 1 的 ASS 图层（alphamerge / unpremultiply / overlay）的方式和 FFmpeg 6 不同，半透明的歌词更细更淡。所以 Windows 的 CI 上阶段 1 / 阶段 2 的对照只作报告，以字幕逐文件对照和 `存档1` 的预览/导出测试为准。
+- `rotate` 滤镜把角度乘 2^20 转成 32 位整数，约 2048 弧度后溢出（默认 40 秒一圈时是几个小时之后）；阶段 2 先把角度折回一圈之内。
 
 ## 测试策略
 
