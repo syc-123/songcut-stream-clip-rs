@@ -377,29 +377,13 @@ fn freetype_name(face: &ttf_parser::Face, name_id: u16) -> Option<String> {
 /// A theme font file (common.py `font(name, size)`): `None` when none is installed, in which
 /// case the Python studio fell back to Pillow's built-in font.
 pub fn theme_font_path(name: &str) -> Option<PathBuf> {
-    if let Some(remote) = REMOTE.get() {
-        return remote.theme.get(name).cloned();
-    }
     let files = FONT_FILES.iter().find(|(key, _)| *key == name)?.1;
     theme_font_dirs().into_iter().flat_map(|dir| files.map(|file| dir.join(file))).find(|path| path.is_file())
 }
 
-/// Font file contents, loaded once per path. With a remote registry (the browser preview) the
-/// bytes come from [`provide`]; a path not provided yet is noted for [`take_missing`].
+/// Font file contents, loaded once per path.
 pub fn font_data(path: &Path) -> Option<Arc<Vec<u8>>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>> = OnceLock::new();
-    if let Some(remote) = REMOTE.get() {
-        let files = remote.files.lock().ok()?;
-        if let Some(data) = files.get(path) {
-            return Some(data.clone());
-        }
-        drop(files);
-        let mut missing = remote.missing.lock().ok()?;
-        if !missing.iter().any(|known| known == path) {
-            missing.push(path.to_path_buf());
-        }
-        return None;
-    }
     let cache = CACHE.get_or_init(Default::default);
     if let Some(data) = cache.lock().ok()?.get(path) {
         return Some(data.clone());
@@ -407,121 +391,6 @@ pub fn font_data(path: &Path) -> Option<Arc<Vec<u8>>> {
     let data = Arc::new(std::fs::read(path).ok()?);
     cache.lock().ok()?.insert(path.to_path_buf(), data.clone());
     Some(data)
-}
-
-/// A registry described by the studio (the browser preview has no font folders): font files
-/// arrive on demand.
-struct Remote {
-    theme: HashMap<String, PathBuf>,
-    files: Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>,
-    missing: Mutex<Vec<PathBuf>>,
-}
-
-static REMOTE: OnceLock<Remote> = OnceLock::new();
-
-/// The registry and theme fonts as JSON (`/api/font-registry`), for [`init_remote`].
-pub fn registry_json() -> Value {
-    let registry = registry();
-    let face = |face: &Option<FaceRef>| {
-        face.as_ref().map_or(Value::Null, |face| serde_json::json!({"path": face.path, "index": face.index}))
-    };
-    let families: Vec<Value> = registry
-        .families
-        .iter()
-        .map(|(name, family)| {
-            serde_json::json!({
-                "name": name, "label": family.label, "bundled": family.bundled,
-                "regular": face(&family.regular), "bold": face(&family.bold),
-            })
-        })
-        .collect();
-    let bundled: Vec<Value> = registry
-        .bundled
-        .iter()
-        .map(|item| {
-            serde_json::json!({"family": item.family, "label": item.label, "file": item.file,
-                "weight": item.weight, "category": item.category})
-        })
-        .collect();
-    let theme: serde_json::Map<String, Value> = FONT_FILES
-        .iter()
-        .filter_map(|(name, _)| theme_font_path(name).map(|path| (name.to_string(), serde_json::json!(path))))
-        .collect();
-    serde_json::json!({"bundledDir": registry.bundled_dir, "bundled": bundled, "families": families, "theme": theme})
-}
-
-/// Whether `path` is a font file the registry knows (what `/api/font-file` may serve).
-pub fn is_known_font(path: &Path) -> bool {
-    let registry = registry();
-    registry.families.iter().any(|(_, family)| {
-        [&family.regular, &family.bold].iter().any(|face| face.as_ref().is_some_and(|face| face.path == path))
-    }) || FONT_FILES.iter().any(|(name, _)| theme_font_path(name).as_deref() == Some(path))
-}
-
-/// Use the studio's registry (from [`registry_json`]) instead of scanning folders. Once only.
-pub fn init_remote(description: &Value) -> bool {
-    let path = |value: &Value| value.as_str().map(PathBuf::from);
-    let face =
-        |value: &Value| Some(FaceRef { path: path(value.get("path")?)?, index: value.get("index")?.as_u64()? as u32 });
-    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut registry = FontRegistry {
-        bundled_dir: description.get("bundledDir").and_then(path).unwrap_or_default(),
-        ..Default::default()
-    };
-    for item in description.get("bundled").and_then(Value::as_array).into_iter().flatten() {
-        registry.bundled.push(BundledFont {
-            family: text(item, "family"),
-            label: text(item, "label"),
-            file: text(item, "file"),
-            weight: text(item, "weight"),
-            category: text(item, "category"),
-        });
-    }
-    for item in description.get("families").and_then(Value::as_array).into_iter().flatten() {
-        let family = Family {
-            label: text(item, "label"),
-            regular: item.get("regular").and_then(face),
-            bold: item.get("bold").and_then(face),
-            bundled: item.get("bundled").and_then(Value::as_bool).unwrap_or(false),
-        };
-        registry.insert(text(item, "name"), family);
-    }
-    let theme = description
-        .get("theme")
-        .and_then(Value::as_object)
-        .map(|map| map.iter().filter_map(|(key, value)| Some((key.clone(), path(value)?))).collect())
-        .unwrap_or_default();
-    let remote = Remote { theme, files: Mutex::new(HashMap::new()), missing: Mutex::new(Vec::new()) };
-    REMOTE.set(remote).is_ok() && REGISTRY.set(registry).is_ok()
-}
-
-static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Changes whenever a font file arrives (remote registry): pictures painted before may have
-/// used a fallback font, so caches of painted text include it in their keys.
-pub fn generation() -> u64 {
-    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Hand over a font file's bytes (remote registry).
-pub fn provide(path: &Path, data: Vec<u8>) {
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Some(remote) = REMOTE.get() {
-        if let Ok(mut files) = remote.files.lock() {
-            files.insert(path.to_path_buf(), Arc::new(data));
-        }
-        if let Ok(mut missing) = remote.missing.lock() {
-            missing.retain(|known| known != path);
-        }
-    }
-}
-
-/// Font files asked for but not provided yet (remote registry), oldest first.
-pub fn take_missing() -> Vec<PathBuf> {
-    REMOTE
-        .get()
-        .and_then(|remote| remote.missing.lock().ok().map(|mut missing| std::mem::take(&mut *missing)))
-        .unwrap_or_default()
 }
 
 static REGISTRY: OnceLock<FontRegistry> = OnceLock::new();

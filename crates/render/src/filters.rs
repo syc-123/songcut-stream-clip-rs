@@ -101,47 +101,6 @@ fn box_blur(data: &mut Vec<u8>, width: usize, height: usize, bands: usize, radiu
     *data = transpose(&transposed, height, width, bands);
 }
 
-/// [`box_blur`] restricted to the part of the picture it can change. Zero stays zero under a
-/// box pass (the rounding bias is below one), so pixels further than `passes * (radius + 1)`
-/// from any non-zero pixel stay zero, and a crop whose border stays zero blurs exactly like the
-/// whole picture (the clamped edge repeats zeros). Shadows are small on a full canvas: this
-/// is what makes a preview rebuild quick.
-fn sparse_box_blur(data: &mut Vec<u8>, width: usize, height: usize, bands: usize, radius: f32, passes: i32) {
-    if width == 0 || height == 0 || radius == 0.0 {
-        return;
-    }
-    let stride = width * bands;
-    let row_used = |y: usize| data[y * stride..(y + 1) * stride].iter().any(|&v| v != 0);
-    let Some(top) = (0..height).find(|&y| row_used(y)) else { return };
-    let bottom = (0..height).rev().find(|&y| row_used(y)).unwrap_or(top);
-    let mut left = width;
-    let mut right = 0;
-    for y in top..=bottom {
-        let row = &data[y * stride..(y + 1) * stride];
-        if let Some(x) = row.chunks_exact(bands).position(|px| px.iter().any(|&v| v != 0)) {
-            left = left.min(x);
-            right = right
-                .max(width - 1 - row.chunks_exact(bands).rev().position(|px| px.iter().any(|&v| v != 0)).unwrap_or(0));
-        }
-    }
-    let margin = passes.max(0) as usize * (radius as usize + 2) + 1;
-    let (x0, x1) = (left.saturating_sub(margin), (right + margin + 1).min(width));
-    let (y0, y1) = (top.saturating_sub(margin), (bottom + margin + 1).min(height));
-    let (w, h) = (x1 - x0, y1 - y0);
-    if w * h * 10 >= width * height * 7 {
-        box_blur(data, width, height, bands, radius, passes);
-        return;
-    }
-    let mut crop = Vec::with_capacity(w * h * bands);
-    for y in y0..y1 {
-        crop.extend_from_slice(&data[y * stride + x0 * bands..y * stride + x1 * bands]);
-    }
-    box_blur(&mut crop, w, h, bands, radius, passes);
-    for (y, row) in (y0..y1).zip(crop.chunks_exact(w * bands)) {
-        data[y * stride + x0 * bands..y * stride + x1 * bands].copy_from_slice(row);
-    }
-}
-
 impl Image {
     /// `image.filter(ImageFilter.GaussianBlur(radius))` (straight alpha, like Pillow).
     pub fn gaussian_blur(&self, radius: f64) -> Image {
@@ -150,7 +109,7 @@ impl Image {
             return out;
         }
         let box_radius = gaussian_box_radius(radius as f32, 3);
-        sparse_box_blur(&mut out.data, self.width as usize, self.height as usize, 4, box_radius, 3);
+        box_blur(&mut out.data, self.width as usize, self.height as usize, 4, box_radius, 3);
         out
     }
 }
@@ -163,7 +122,7 @@ impl Gray {
             return out;
         }
         let box_radius = gaussian_box_radius(radius as f32, 3);
-        sparse_box_blur(&mut out.data, self.width as usize, self.height as usize, 1, box_radius, 3);
+        box_blur(&mut out.data, self.width as usize, self.height as usize, 1, box_radius, 3);
         out
     }
 }
@@ -258,20 +217,7 @@ impl Image {
 
     /// Bounding box of pixels with non-zero alpha (`getchannel("A").getbbox()`).
     pub fn alpha_bbox(&self) -> Option<(u32, u32, u32, u32)> {
-        let width = self.width as usize;
-        let row_alpha =
-            |y: usize| self.data[y * width * 4..(y + 1) * width * 4].as_chunks::<4>().0.iter().map(|px| px[3]);
-        let height = self.height as usize;
-        let top = (0..height).find(|&y| row_alpha(y).any(|a| a != 0))?;
-        let bottom = (top..height).rev().find(|&y| row_alpha(y).any(|a| a != 0)).unwrap_or(top);
-        let (mut left, mut right) = (width, 0);
-        for y in top..=bottom {
-            if let Some(x) = row_alpha(y).position(|a| a != 0) {
-                left = left.min(x);
-                right = right.max(width - row_alpha(y).rev().position(|a| a != 0).unwrap_or(0));
-            }
-        }
-        Some((left as u32, top as u32, right as u32, bottom as u32 + 1))
+        self.channel(3).bbox()
     }
 
     /// `image.paste(other, (x, y), mask)` with an "L" mask (Paste.c paste_mask_L), or plain
@@ -513,54 +459,5 @@ impl Image {
             }
         }
         out.unpremultiplied_copy()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sparse_blur_matches_the_whole_picture() {
-        let mut seed = 12345u32;
-        let mut next = move || {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-            seed >> 8
-        };
-        for case in 0..24 {
-            let (width, height, bands) = (120 + case * 7, 90 + case * 3, if case % 2 == 0 { 4 } else { 1 });
-            let mut data = vec![0u8; width * height * bands];
-            // A small blob, sometimes against an edge.
-            let (bx, by) = (next() as usize % width, next() as usize % height);
-            for y in by..(by + 12).min(height) {
-                for x in bx..(bx + 9).min(width) {
-                    for band in 0..bands {
-                        data[(y * width + x) * bands + band] = (next() % 256) as u8;
-                    }
-                }
-            }
-            for radius in [0.7f32, 2.3, 4.0, 11.6] {
-                let mut whole = data.clone();
-                box_blur(&mut whole, width, height, bands, radius, 3);
-                let mut sparse = data.clone();
-                sparse_box_blur(&mut sparse, width, height, bands, radius, 3);
-                assert!(whole == sparse, "case {case} radius {radius}");
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod bbox_tests {
-    use crate::image::Image;
-
-    #[test]
-    fn alpha_bbox_matches_the_alpha_channel() {
-        let mut image = Image::new(40, 30);
-        assert_eq!(image.alpha_bbox(), None);
-        for (x, y) in [(5u32, 7u32), (33, 12), (20, 29), (0, 3)] {
-            image.put_pixel(x, y, [0, 0, 0, 9]);
-            assert_eq!(image.alpha_bbox(), image.channel(3).bbox());
-        }
     }
 }

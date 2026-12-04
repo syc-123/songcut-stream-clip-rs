@@ -1,7 +1,6 @@
 //! Text measuring that agrees with Pillow (FreeType + Raqm/HarfBuzz) to the 1/64 pixel, so
 //! that `fit_text`, `wrap_text` and the ASS layout cut lines at the same characters as 存档1.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rustybuzz::ttf_parser::{self, GlyphId, Tag};
@@ -232,32 +231,11 @@ impl Font {
         if text.is_empty() {
             return Vec::new();
         }
-        // Layouts are pure in (font file, face, size, variations, mode, text); measuring repeats
-        // the same strings a lot (fit_text, every rebuild of the live preview).
-        type Key = (std::path::PathBuf, u32, u64, Vec<(Tag, u32)>, bool, String);
-        thread_local! {
-            static LAYOUTS: std::cell::RefCell<HashMap<Key, Vec<GlyphInfo>>> = std::cell::RefCell::new(HashMap::new());
+        if self.basic_layout {
+            self.basic_layout(text)
+        } else {
+            self.raqm_layout(text)
         }
-        let key: Key = (
-            self.face.path.clone(),
-            self.face.index,
-            self.size.to_bits(),
-            self.variations.iter().map(|(tag, value)| (*tag, value.to_bits())).collect(),
-            self.basic_layout,
-            text.to_string(),
-        );
-        if let Some(found) = LAYOUTS.with(|cache| cache.borrow().get(&key).cloned()) {
-            return found;
-        }
-        let glyphs = if self.basic_layout { self.basic_layout(text) } else { self.raqm_layout(text) };
-        LAYOUTS.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            if cache.len() > 20_000 {
-                cache.clear();
-            }
-            cache.insert(key, glyphs.clone());
-        });
-        glyphs
     }
 
     /// Raqm + HarfBuzz (hb_ft without hinting) layout.

@@ -4,7 +4,7 @@
 //! Usage: export_frame <request.json> <job-folder> <source-media> <out-prefix> <n> [n...]
 use std::path::PathBuf;
 
-use songcut_studio::export::ExportJob;
+use songcut_studio::export::{self, ExportJob};
 use songcut_studio::frames;
 
 fn main() {
@@ -24,12 +24,13 @@ fn main() {
         background: None,
         adaptive_groups: Vec::new(),
     };
-    let plan = frames::plan_for(&job).unwrap();
-    let mut scratch = songcut_render::plan::Scratch::default();
+    let assets = export::build_assets(&job, None).unwrap();
+    let plan = frames::plan_for(&job, &assets).unwrap();
+    let mut scratch = frames::Scratch::default();
     for n in &args[5..] {
         let n: usize = n.parse().unwrap();
         let started = std::time::Instant::now();
-        let frame = plan.render(n, &songcut_render::plan::Inputs::default(), &mut scratch);
+        let frame = plan.render(n, &frames::Inputs::default(), &mut scratch);
         eprintln!("frame {n}: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         let file = std::fs::File::create(format!("{}-{n}.png", args[4])).unwrap();
         let encoder = image::codecs::png::PngEncoder::new(std::io::BufWriter::new(file));

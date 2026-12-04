@@ -87,48 +87,6 @@ async fn status(State(app): State<Shared>) -> Response {
 
 /// Fonts for the layout editor: bundled fonts (fonts.json order), Chinese-named common fonts,
 /// then the other installed families A-Z (server.font_list).
-/// The font registry for the browser preview's renderer (songcut_render::fonts::init_remote).
-async fn font_registry(State(app): State<Shared>) -> Response {
-    let web = app.web.clone();
-    let description = tokio::task::spawn_blocking(move || {
-        songcut_render::fonts::init(&web.join("fonts"));
-        songcut_render::fonts::registry_json()
-    })
-    .await
-    .unwrap_or(Value::Null);
-    json_response(StatusCode::OK, description)
-}
-
-/// One font file of the registry, for the browser preview (`?path=` as the registry names it).
-async fn font_file(
-    State(app): State<Shared>,
-    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Response {
-    let Some(path) = query.get("path").map(PathBuf::from) else {
-        return error(StatusCode::BAD_REQUEST, "缺少字体路径");
-    };
-    let web = app.web.clone();
-    let data = tokio::task::spawn_blocking(move || {
-        songcut_render::fonts::init(&web.join("fonts"));
-        if songcut_render::fonts::is_known_font(&path) {
-            std::fs::read(&path).ok()
-        } else {
-            None
-        }
-    })
-    .await
-    .ok()
-    .flatten();
-    match data {
-        Some(bytes) => Response::builder()
-            .header(header::CONTENT_TYPE, "application/octet-stream")
-            .header(header::CACHE_CONTROL, "max-age=3600")
-            .body(Body::from(bytes))
-            .unwrap(),
-        None => error(StatusCode::NOT_FOUND, "字体不存在"),
-    }
-}
-
 async fn fonts(State(app): State<Shared>) -> Response {
     let web = app.web.clone();
     let fonts = tokio::task::spawn_blocking(move || {
@@ -488,33 +446,6 @@ async fn finish(app: &Shared, job: &Arc<Job>) -> Result<Value, String> {
     Ok(json!({ "state": "preparing-overlay" }))
 }
 
-/// Where the preview renderer is: packed next to the page (`web/wasm/`), or — in a checkout —
-/// the wasm build's output (`cargo build --release --target wasm32-unknown-unknown -p
-/// songcut-wasm`). `SONGCUT_WASM` names another file.
-pub fn preview_wasm(app: &AppState) -> Option<PathBuf> {
-    let candidates = [
-        std::env::var_os("SONGCUT_WASM").map(PathBuf::from),
-        Some(app.web.join("wasm").join("songcut_wasm.wasm")),
-        Some(app.root.join("target").join("wasm32-unknown-unknown").join("release").join("songcut_wasm.wasm")),
-    ];
-    candidates.into_iter().flatten().find(|path| path.is_file())
-}
-
-async fn wasm(State(app): State<Shared>) -> Response {
-    let data = match preview_wasm(&app) {
-        Some(path) => tokio::fs::read(path).await.ok(),
-        None => None,
-    };
-    match data {
-        Some(bytes) => Response::builder()
-            .header(header::CONTENT_TYPE, "application/wasm")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .body(Body::from(bytes))
-            .unwrap(),
-        None => error(StatusCode::NOT_FOUND, "预览渲染器（songcut_wasm.wasm）不存在，请先构建"),
-    }
-}
-
 async fn api_missing() -> Response {
     error(StatusCode::NOT_FOUND, "接口不存在")
 }
@@ -526,14 +457,11 @@ pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/status", get(status))
         .route("/api/fonts", get(fonts))
-        .route("/api/font-registry", get(font_registry))
-        .route("/api/font-file", get(font_file))
         .route("/api/shutdown", post(shutdown))
         .route("/api/gif-preview", post(gif_preview))
         .route("/api/exports", post(exports_create))
         .route("/api/exports/{id}/{action}", get(job_get).post(job_post))
         .route("/api/{*rest}", get(api_missing).post(api_missing))
-        .route("/wasm/songcut_wasm.wasm", get(wasm))
         .fallback_service(tower::ServiceBuilder::new().layer(no_cache).service(page))
         .layer(DefaultBodyLimit::max(300 * 1024 * 1024))
         .with_state(app)

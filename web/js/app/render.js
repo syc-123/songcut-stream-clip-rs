@@ -1,14 +1,28 @@
-// drawPreview(): repaint the canvas for the current project and time.
+// drawPreview(): repaint the 16:9 canvas for the current theme and time.
 // Call it after any change that affects the picture.
-//
-// The picture comes from the export's own renderer compiled to WebAssembly (wasm-preview.js),
-// so the preview and the exported MP4 are drawn by the same code. The 视频封面 editor
-// (cover.js) still draws its own canvas: that picture is exported from the page itself.
 
-import { canvas, el } from "./dom.js";
-import { state } from "./state.js";
+import { canvas, ctx, el } from "./dom.js";
+import { state, mediaDuration, isPlaying } from "./state.js";
+import { sortedLyrics, parseTime } from "./project.js";
+import { drawCover } from "./render-common.js";
+import { drawFlow } from "./render-flow.js";
+import { drawVinyl } from "./render-vinyl.js";
+import { drawImmersive, drawTurntable } from "./render-portrait.js";
 import { drawCoverPreview } from "./cover.js";
-import { renderFrame } from "./wasm-preview.js";
+
+/** Bundled fonts chosen in the free layout must be loaded before the canvas can use them. */
+const requested = new Set();
+function ensureLayoutFonts(project) {
+  const layout = window.SongcutLayout;
+  for (const id of Object.keys(layout.groups(project.theme))) {
+    const family = layout.fontOf(project, id);
+    if (!family || requested.has(family)) continue;
+    requested.add(family);
+    for (const weight of [400, 700]) {
+      document.fonts.load(`${weight} 40px "${family}"`).then(faces => { if (faces.length) drawPreview(); }).catch(() => {});
+    }
+  }
+}
 
 export function hasCustomLayout(project) {
   return window.SongcutLayout.hasCustomLayout(project);
@@ -31,7 +45,27 @@ export function drawPreview() {
     return;
   }
   syncCanvasSize(project.theme);
+  ensureLayoutFonts(project);
   state.layoutUi?.refresh();
   el["layout-export-note"].classList.toggle("hidden", !hasCustomLayout(project));
-  renderFrame();
+  const options = { lines: sortedLyrics(project), seconds: state.currentTime, duration: mediaDuration(), drawCover, parseTime };
+  switch (project.theme) {
+    case "center-record":
+      window.SongcutCenterRecord.draw(ctx, project, options);
+      break;
+    case "hydrogen-player":
+      window.SongcutHydrogenTheme.draw(ctx, project, { ...options, playing: isPlaying() });
+      break;
+    case "vinyl-player":
+      drawVinyl();
+      break;
+    case "immersive-lyrics":
+      drawImmersive();
+      break;
+    case "turntable-player":
+      drawTurntable();
+      break;
+    default:
+      drawFlow();
+  }
 }

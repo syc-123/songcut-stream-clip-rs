@@ -10,18 +10,9 @@ pub mod compose;
 pub mod draw;
 pub mod filters;
 pub mod fonts;
-// FreeType (Pillow's text rasteriser) natively; pure Rust for WebAssembly, or with the
-// `pure-text` feature to compare the two.
-#[cfg(not(any(target_arch = "wasm32", feature = "pure-text")))]
-mod ft;
-#[cfg(any(target_arch = "wasm32", feature = "pure-text"))]
-#[path = "ft_pure.rs"]
 mod ft;
 pub mod image;
 pub mod layers;
-pub(crate) mod outline;
-pub mod plan;
-pub mod scene;
 pub mod subtitles;
 pub mod text;
 

@@ -31,14 +31,14 @@ fn main() {
     let mut command = export::build_command(&job, &ffmpeg, export::export_fps(&job), &assets, export::export_threads());
     match std::env::var("SONGCUT_PRINT").as_deref() {
         Ok("decoder") => {
-            let plan = songcut_studio::frames::plan_for(&job).unwrap();
+            let plan = songcut_studio::frames::plan_for(&job, &assets).unwrap();
             command = plan.decoder.map(|d| d.command).unwrap_or_default();
             if let Some(first) = command.first_mut() {
                 *first = ffmpeg.to_string_lossy().into_owned();
             }
         }
         Ok("encoder") => {
-            let plan = songcut_studio::frames::plan_for(&job).unwrap();
+            let plan = songcut_studio::frames::plan_for(&job, &assets).unwrap();
             command = songcut_studio::frames::encoder_command(&job, &ffmpeg, &plan, export::export_threads());
         }
         _ => {}

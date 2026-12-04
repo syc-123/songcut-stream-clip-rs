@@ -4,7 +4,6 @@ import { canvas, el } from "./dom.js";
 import { state } from "./state.js";
 import { loadDraft, draftReadable, saveDraft } from "./draft.js";
 import { drawPreview } from "./render.js";
-import { loadRenderer, fontsSettled } from "./wasm-preview.js";
 import { status, refreshAll } from "./ui.js";
 import { normalizeProject } from "./project.js";
 import { animationLoop } from "./transport.js";
@@ -19,8 +18,6 @@ const layout = window.SongcutLayout;
 layout.setSchema(await (await fetch("layout-schema.json", { cache: "no-cache" })).json());
 
 state.project = await loadDraft();
-// The preview renderer (WebAssembly); fonts arrive on demand and trigger a redraw.
-await loadRenderer(() => drawPreview());
 state.layoutUi = layout.attach({
   canvas,
   getProject: () => state.coverMode ? coverView() : state.project,
@@ -63,8 +60,7 @@ window.SongcutStudio = {
       (!state.project.vinylBackgroundData || state.vinylBackgroundImage);
     for (let tries = 0; !loaded() && tries < 100; tries++) await new Promise(resolve => setTimeout(resolve, 20));
     await new Promise(resolve => setTimeout(resolve, 50));  // let cover colour sampling finish
-    drawPreview();
-    await fontsSettled();   // the fonts the renderer asked for are in and redrawn
+    await document.fonts.ready;
     drawPreview();
     return canvas.toDataURL("image/png");
   },
